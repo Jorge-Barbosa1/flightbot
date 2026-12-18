@@ -83,7 +83,7 @@
   },
   "_health": {
     "alerted": false,
-    "bad_runs": 0
+    "bad_runs": 1
   },
   "_trend": {
     "rise_alerted": true,
