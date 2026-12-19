@@ -5,12 +5,12 @@
 **Um bot de Discord que encontra e vigia voos baratos a partir do Porto.**
 
 Escreves `/flight destino:Roma quando:fins de semana de novembro` e dois minutos depois tens as
-opções mais baratas no canal. Ou pedes-lhe para vigiar uma viagem e ele avisa-te quando o preço baixar.
+opções mais baratas no canal. Ou pedes-lhe para vigiar uma viagem e todas as manhãs recebes o top 5
+dessa viagem, com aviso quando o preço baixar.
 
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![Discord](https://img.shields.io/badge/Discord-slash%20commands-5865F2?logo=discord&logoColor=white)
-![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-runner-2088FF?logo=githubactions&logoColor=white)
-![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020?logo=cloudflare&logoColor=white)
+![Ubuntu](https://img.shields.io/badge/Ubuntu-VM-E95420?logo=ubuntu&logoColor=white)
 ![Custo](https://img.shields.io/badge/custo-0%20€-2ea44f)
 
 </div>
@@ -26,7 +26,8 @@ opções mais baratas no canal. Ou pedes-lhe para vigiar uma viagem e ele avisa-
 | 📅 **Datas flexíveis** | "fins de semana de novembro", "próximos 4 fins de semana", "tarde 23/10" |
 | 🎉 **Feriados e pontes** | "próximos feriados", "pontes de dezembro": conhece os feriados portugueses (e o São João) e monta os fins de semana prolongados |
 | 👫 **Preço real para 2** | Pesquisa logo para o nº de pessoas: se só houver 1 lugar àquele preço, vê-se |
-| 👀 **Vigilâncias** | `/vigiar` uma viagem com preço máximo, ou um clique no botão **👀** de um resultado. Verifica 1× por dia e avisa-te no canal |
+| 👀 **Vigilâncias** | Cada pessoa vigia as suas viagens: `/vigiar` (com ou sem preço máximo) ou um clique no botão **👀** de um resultado. Verifica 3× por dia e avisa-te no canal |
+| 📊 **Resumo de cada um** | Às 8h30 cada pessoa recebe o top 5 de cada viagem que vigia; `/resumo` dá o mesmo na hora |
 | 📉 **Histórico** | `/historico` desenha o gráfico da evolução do preço |
 | 📈 **Compra já** | Avisa quando o preço sobe 3 vezes seguidas ou chega ao mínimo de sempre |
 | 🧳 **Bagagem real** | Opção para somar a mala de cabine (nas low-cost muda tudo) |
@@ -35,9 +36,9 @@ opções mais baratas no canal. Ou pedes-lhe para vigiar uma viagem e ele avisa-
 | 🚉 **Partir de Lisboa** | Testa também Lisboa (ou Vigo/Santiago), com o comboio desde o Porto e o tempo para lá chegar |
 | 🏨 **Alojamento** | Cada resultado traz links para o Booking e o Airbnb já com a cidade e as datas |
 | ⚠️ **Avisa se avariar** | Se o Google bloquear ou a página mudar, avisa no Discord (e outra vez quando voltar ao normal) |
-| 🇳🇱 **Koningsdag 2027** | A viagem que deu origem a isto, vigiada sozinha, com resumo às 9h30 |
+| 🇳🇱 **Koningsdag 2027** | A viagem que deu origem a isto (agora a vigilância #2, com Lisboa e o comboio até Amesterdão) |
 
-Tudo grátis: sem APIs pagas, sem servidores e sem IA.
+Tudo grátis: sem APIs pagas e sem IA, a correr numa VM.
 
 ## Comandos
 
@@ -48,6 +49,8 @@ Tudo grátis: sem APIs pagas, sem servidores e sem IA.
 /explorar quando:fins de semana de novembro max:100
 /explorar quando:pontes de dezembro
 /vigiar   destino:Holanda max:140 ida:tarde 23/04 volta:01/05
+/vigiar   destino:Las Vegas ida:10/06 volta:20/06 sair_depois:8
+/resumo
 /historico
 /vigilancias
 /parar    id:2
@@ -67,8 +70,8 @@ Tudo grátis: sem APIs pagas, sem servidores e sem IA.
 | `bagagem` | `com mala de cabine` | Soma a mala de cabine ao preço |
 | `top` | `5` | Quantas opções mostrar (por defeito 3) |
 | `origem` | `LIS`, `OPO,LIS`, `todas` | Partida (por defeito `OPO`). Com várias, as outras somam o transporte desde o Porto |
-| `max` *(`/vigiar`, `/explorar`)* | `120` | Preço máximo por pessoa, ida e volta |
-| `id` *(`/historico`, `/parar`)* | `2` | Número da vigilância (no `/historico`, vazio = Koningsdag) |
+| `max` *(`/vigiar`, `/explorar`)* | `120` | Preço máximo por pessoa, ida e volta. No `/vigiar` é opcional: sem ele a viagem só aparece no resumo |
+| `id` *(`/historico`, `/parar`)* | `2` | Número da vigilância (no `/historico`, vazio = a tua primeira) |
 
 </details>
 
@@ -86,12 +89,12 @@ Tudo grátis: sem APIs pagas, sem servidores e sem IA.
 
 ```mermaid
 flowchart LR
-    U["💬 /flight no Discord"] --> W["☁️ Cloudflare Worker<br/>valida e confirma"]
-    W -->|workflow_dispatch| G["⚙️ GitHub Actions<br/>src/flightwatch.py"]
-    C["⏰ Cloudflare Cron<br/>1× por dia"] --> W
-    G -->|scraping| F["🔎 Google Flights"]
-    G -->|resposta / alertas| D["📣 Discord"]
-    G -->|commit| R[("🗂️ data/<br/>histórico, vigilâncias")]
+    U["💬 /flight, /vigiar, /resumo"] -->|gateway| B["🤖 src/bot.py<br/>na VM (systemd)"]
+    T["⏰ 8h30 resumo<br/>13h30 e 19h30 verificação"] --> B
+    B -->|um processo por pedido| P["⚙️ src/flightwatch.py"]
+    P -->|scraping| F["🔎 Google Flights"]
+    P -->|resposta / alertas / resumos| D["📣 Discord"]
+    P --> R[("🗂️ data/<br/>vigilâncias, estado")]
 ```
 
 - **Google Flights** é a fonte: inclui Ryanair, Transavia, Vueling, TAP, KLM, Air Europa, Eurowings, etc. Os preços
@@ -99,12 +102,10 @@ flowchart LR
   passar a página de consentimento da UE e ler também a lista de "melhores voos".
 - **Ida e volta são pesquisadas em separado** (e também como bilhete de ida e volta), e o bot fica
   com a combinação mais barata.
-- **GitHub Actions** corre as pesquisas: 1× por dia (de manhã, com o resumo), e a
-  pedido quando usas um comando.
-- **O Cloudflare Worker** é a ponte entre o Discord e o GitHub. Está sempre ligado e é grátis, e
-  também faz os agendamentos (Cron Triggers): o agendador do próprio GitHub chegava a atrasar 3 a 6
-  horas ou a saltar execuções.
-- **O estado fica no próprio repositório** (`data/`): sem base de dados.
+- **O bot liga-se ao Discord pelo gateway** (como um cliente normal), por isso a VM não precisa de
+  porta aberta nem de IP público. Os agendamentos são feitos pelo próprio bot, à hora de Lisboa.
+- **Cada pessoa tem as suas viagens** em `data/watches.json`. O estado (último preço, histórico
+  para o gráfico) fica em `data/state.json`. Os dois só existem na VM (estão no `.gitignore`).
 
 ## Instalação
 
@@ -117,66 +118,51 @@ source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env                 # cola o URL do webhook do Discord
 python src/flightwatch.py --test-discord
-python src/flightwatch.py --dry-run  # pesquisa e imprime, sem enviar nada
+python src/flightwatch.py --dry-run  # pesquisa as vigilâncias e imprime, sem enviar nada
 python src/flightwatch.py --dry-run --destino Roma --quando "fins de semana de novembro"
 ```
 </details>
 
 <details>
-<summary><b>2. Alertas automáticos (GitHub Actions)</b></summary>
+<summary><b>2. Na VM (bot + agendamentos)</b></summary>
 
-1. *Settings → Secrets and variables → Actions* → secret `DISCORD_WEBHOOK_URL` com o webhook do canal.
-2. O workflow [`.github/workflows/check.yml`](.github/workflows/check.yml) corre sozinho. Para
-   testar: *Actions → flight-watch → Run workflow*.
-</details>
-
-<details>
-<summary><b>3. Comandos no Discord (Cloudflare Worker)</b></summary>
-
-1. **App do Discord**: <https://discord.com/developers/applications> → *New Application*. Guarda o
-   *Application ID* e a *Public Key*; em *Bot → Reset Token* copia o token (só serve para registar
-   os comandos).
-2. **Token do GitHub**: <https://github.com/settings/personal-access-tokens/new>, fine-grained, só
-   este repositório, permissão *Actions: Read and write*.
-3. **Cloudflare** (conta grátis):
+1. **App do Discord**: <https://discord.com/developers/applications>. Em *Bot → Reset Token* copia o
+   token. Em *General Information* o **Interactions Endpoint URL** tem de estar **vazio** (senão o
+   Discord manda os comandos para lá em vez de para o bot).
+2. Na VM (ligada pela VPN `ctvc`, `ssh flightbot-vm`):
    ```bash
-   cd discord-worker
-   npx wrangler@4 login
-   npx wrangler@4 deploy
-   npx wrangler@4 secret put DISCORD_PUBLIC_KEY
-   npx wrangler@4 secret put GITHUB_TOKEN
-   npx wrangler@4 secret put ALLOWED_USERS     # opcional: só estes IDs do Discord podem usar
+   git clone git@github.com:Jorge-Barbosa1/flightbot.git ~/flightbot && cd ~/flightbot
+   cp .env.example .env && nano .env    # DISCORD_BOT_TOKEN, DISCORD_WEBHOOK_URL, ALLOWED_USERS
+   ./deploy/install.sh                  # uv + dependências + serviço systemd (sem sudo)
    ```
-4. No portal do Discord, **Interactions Endpoint URL** = URL do worker → *Save Changes*.
-5. Registar os comandos: guarda o token do bot no GitHub com `gh secret set DISCORD_BOT_TOKEN`. A
-   partir daí o workflow [`commands.yml`](.github/workflows/commands.yml) regista-os sozinho sempre
-   que `register_commands.py` muda. (À mão: `python discord-worker/register_commands.py <APP_ID>`.)
-6. Adicionar a app ao servidor:
-   `https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=applications.commands`
+3. Para atualizar: `git pull && ./deploy/install.sh`. Logs: `journalctl --user -u flightbot -f`.
+4. Adicionar o bot a um servidor:
+   `https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot+applications.commands`
 </details>
 
 ## Configuração
 
-A viagem vigiada sozinha (Koningsdag) e os limites dos alertas estão em [`config.yaml`](config.yaml):
-aeroportos e custo do comboio até ao destino, janelas de datas, hora mínima de partida, escalas,
-bagagem, preço máximo por pessoa e anti-spam.
+As definições gerais estão em [`config.yaml`](config.yaml): origem (Porto), outros aeroportos de
+partida e o transporte até lá, escalas, bagagem, anti-spam, quantas viagens entram no resumo e os
+destinos do `/explorar`. As viagens vigiadas são de cada pessoa e criam-se no Discord.
 
 | Alerta | Quando |
 |---|---|
-| 🚨 Preço abaixo do limite | Total por pessoa ≤ `max_price_per_person`; repete só se baixar mais 5 € |
-| 🔔 Vigilância | Igual, para cada `/vigiar`, com menção a quem a criou |
+| 🔔 Vigilância | Melhor preço ≤ `max` da vigilância, com menção a quem a criou; repete só se baixar mais 5 € |
+| 📊 Resumo diário | Às 8h30, uma mensagem por pessoa com o top 5 de cada viagem dela |
 | 📈 A subir | 3 subidas seguidas e pelo menos +10 € (ou +5%), uma vez por subida |
 | 📉 Mínimo de sempre | ≥ 5 € abaixo do mínimo visto, depois de pelo menos 6 medições |
-| ⚠️ Avaria | 2 execuções seguidas sem voos, um agendamento que não arrancou, ou um workflow que rebentou |
+| ⚠️ Avaria | 2 execuções seguidas sem voos, ou uma pesquisa que rebentou |
 
 ## Estrutura
 
 ```text
-src/flightwatch.py           pesquisa, combinações, alertas, vigilâncias, Discord
-config.yaml                  viagem vigiada e limites
-discord-worker/              Cloudflare Worker + registo dos comandos
-.github/workflows/check.yml  pesquisas (chamado pelo worker: agendamentos e pedidos do Discord)
-data/                        histórico (legs.csv), estado e vigilâncias (gerados pelo bot)
+src/bot.py                   bot do Discord: comandos, botões e agendamentos
+src/commands.py              lista dos comandos (registados pelo bot ao arrancar)
+src/flightwatch.py           pesquisa, combinações, alertas, vigilâncias, resumos
+config.yaml                  definições gerais
+deploy/                      serviço systemd e script de instalação na VM
+data/                        vigilâncias e estado (só na VM, gerados pelo bot)
 tests/                       testes sem rede (pytest)
 docs/CONTEXT.md              notas e decisões do projeto
 ```
@@ -184,16 +170,14 @@ docs/CONTEXT.md              notas e decisões do projeto
 ## Testes
 
 ```bash
-pytest -q                     # lógica do bot
-node discord-worker/test.mjs  # worker (assinaturas, pedidos ao GitHub)
+pytest -q
 ```
 
 ## Limites
 
 - **É scraping:** se o Google mudar a página, o `fast-flights` pode deixar de funcionar. A pesquisa
   está isolada em `fetch_cheapest()` para ser fácil trocar de fonte.
-- **Minutos do GitHub:** o plano grátis tem 2000 minutos por mês em repositórios privados. O
-  Koningsdag (com Lisboa) gasta cerca de 1000; uma vigilância grande (um país, um mês inteiro) gasta
-  400 a 500; um `/explorar` de um mês inteiro gasta uns 3 minutos.
+- **Escalas:** por defeito só voos diretos ou com 1 escala (`max_stops` no config). Para longo curso
+  (ex. Las Vegas) pode não haver nada com 1 escala; põe `max_stops: 2` ou `null`.
 - **Malas de porão:** o Google Flights não soma o preço das malas de porão, só o da mala de cabine.
 - **Preços indicativos:** confirma sempre no site da companhia antes de comprar.

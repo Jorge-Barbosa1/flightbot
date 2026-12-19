@@ -104,18 +104,6 @@ def test_roundtrip_ground_cost_counts_both_ways(cfg):
     assert "Ida e volta" in msg and "OPO ⇄ NRN" in msg and "cada sentido" in msg
 
 
-def test_should_alert_rules(cfg):
-    def trip(total):
-        return fw.Trip(leg("OPO", "AMS", "2027-04-25", total - 50),
-                       leg("AMS", "OPO", "2027-04-28", 50), 0, 0)
-
-    assert not fw.should_alert(trip(190), {}, cfg)            # acima do limite
-    assert fw.should_alert(trip(170), {}, cfg)                # novo e barato
-    st = {trip(170).key: {"last_alerted": 170}}
-    assert not fw.should_alert(trip(168), st, cfg)            # baixou menos de 5
-    assert fw.should_alert(trip(165), st, cfg)                # baixou >= 5
-
-
 def test_format_alert_shows_both_legs_and_train(cfg):
     t = fw.Trip(leg("OPO", "NRN", "2027-04-25", 60), leg("AMS", "OPO", "2027-04-28", 70, "Vueling"), 30, 0)
     msg = fw.format_alert(t, cfg)
@@ -125,39 +113,23 @@ def test_format_alert_shows_both_legs_and_train(cfg):
     assert msg.count("comboio") == 1                          # volta é de AMS, sem comboio
 
 
-def test_run_alerts_once_and_state(cfg, tmp_path, monkeypatch):
-    sent = []
-    monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, *a: sent.append(text))
-    fetch = fake_fetch({("OPO", "NRN"): 60, ("OPO", "AMS"): 120,
-                        ("AMS", "OPO"): 70, ("NRN", "OPO"): 200})
-    state, hist = tmp_path / "state.json", tmp_path / "h.csv"
-    rc = fw.run(cfg, fetch=fetch, state_path=state, history_path=hist, sleep=lambda s: None)
-    assert rc == 0
-    assert len(sent) == 1 and sent[0].count("✈️") == 4        # 4 pares de datas, 160 cada
-    assert hist.read_text(encoding="utf-8").count("\n") == 1 + 8
-
-    # segunda corrida com os mesmos preços: sem novos alertas (anti-spam)
-    fw.run(cfg, fetch=fetch, state_path=state, history_path=hist, sleep=lambda s: None)
-    assert len(sent) == 1
-
-
-def test_health_alert_after_two_bad_runs_and_recovery(cfg, tmp_path, monkeypatch):
-    sent = []
-    monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, *a: sent.append(text))
+def test_health_alert_after_two_bad_runs_and_recovery(cfg, tmp_path, discord):
+    paths = watch_paths(tmp_path)
+    add_watch(cfg, paths, user="42")
+    discord.clear()
 
     def boom(*a, **k):
         raise RuntimeError("bloqueado")
 
-    paths = {"state_path": tmp_path / "s.json", "history_path": tmp_path / "h.csv"}
-    assert fw.run(cfg, fetch=boom, sleep=lambda s: None, **paths) == 0   # não falha o workflow
-    assert sent == []                                                    # 1 falha: ainda não avisa
-    fw.run(cfg, fetch=boom, sleep=lambda s: None, **paths)
-    assert len(sent) == 1 and "não está a conseguir pesquisar" in sent[0] and "bloqueado" in sent[0]
-    fw.run(cfg, fetch=boom, sleep=lambda s: None, **paths)
-    assert len(sent) == 1                                                # não repete
-    ok = fake_fetch({("OPO", "AMS"): 300, ("AMS", "OPO"): 300})
-    fw.run(cfg, fetch=ok, sleep=lambda s: None, **paths)
-    assert "voltou a conseguir" in sent[-1]
+    run = lambda fetch: fw.run_watches(cfg, fetch=fetch, sleep=lambda s: None, today=TODAY, **paths)  # noqa: E731
+    assert run(boom) == 0                                                # não rebenta
+    assert discord == []                                                 # 1 falha: ainda não avisa
+    run(boom)
+    assert len(discord) == 1 and "não está a conseguir pesquisar" in discord[0] and "bloqueado" in discord[0]
+    run(boom)
+    assert len(discord) == 1                                             # não repete
+    run(fake_fetch({("OPO", "MAD"): 300, ("MAD", "OPO"): 300}))
+    assert "voltou a conseguir" in discord[-1]
 
 
 def test_request_when_google_blocks(cfg, tmp_path, discord):
@@ -169,15 +141,6 @@ def test_request_when_google_blocks(cfg, tmp_path, discord):
     assert "Não consegui pesquisar" in discord[-1]
 
 
-def test_summary_sends_top_n(cfg, tmp_path, monkeypatch):
-    sent = []
-    monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, *a: sent.append(text))
-    fetch = fake_fetch({("OPO", "AMS"): 200, ("AMS", "OPO"): 200})
-    fw.run(cfg, summary=True, fetch=fetch, state_path=tmp_path / "s.json",
-           history_path=tmp_path / "h.csv", sleep=lambda s: None)
-    assert len(sent) == 1 and sent[0].count("✈️") == 2
-
-
 def test_old_state_keys_are_dropped(tmp_path):
     p = tmp_path / "s.json"
     p.write_text('{"OPO-AMS|2027-04-24|2027-04-28": {"last_seen": 1}, '
@@ -187,7 +150,10 @@ def test_old_state_keys_are_dropped(tmp_path):
 
 def test_real_config_loads_and_builds():
     cfg = fw.load_config()
-    assert fw.build_searches(cfg)
+    r = fw.apply_request(cfg, "20/11", "22/11", None, None, destino="Madrid", today=TODAY)
+    assert fw.build_searches(r)
+    with pytest.raises(ValueError):                           # já não há destino por defeito
+        fw.apply_request(cfg, "20/11", "22/11", None, None, today=TODAY)
 
 
 def test_split_message_never_cuts_a_trip():
@@ -271,18 +237,14 @@ def test_request_sends_top_n_and_keeps_state(cfg, tmp_path, monkeypatch):
     monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, *a: sent.append(text))
     r = fw.apply_request(cfg, "25/04", "28/04", 2, None, today=TODAY)
     fetch = fake_fetch({("OPO", "NRN"): 60, ("OPO", "AMS"): 120, ("AMS", "OPO"): 70, ("NRN", "OPO"): 200})
-    state = tmp_path / "s.json"
-    fw.run(r, fetch=fetch, state_path=state, history_path=tmp_path / "h.csv",
-           sleep=lambda s: None, request="teste")
+    fw.run(r, "teste", fetch=fetch, sleep=lambda s: None)
     assert len(sent) == 1 and "Pedido: teste" in sent[0] and sent[0].count("✈️") == 2
-    assert not state.exists()
 
 
 def test_request_with_no_flights_says_so(cfg, tmp_path, monkeypatch):
     sent = []
     monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, *a: sent.append(text))
-    fw.run(cfg, fetch=fake_fetch({}), state_path=tmp_path / "s.json", history_path=tmp_path / "h.csv",
-           sleep=lambda s: None, request="vazio")
+    fw.run(cfg, "vazio", fetch=fake_fetch({}), sleep=lambda s: None)
     assert "Não encontrei" in sent[0]
 
 
@@ -355,6 +317,13 @@ def watch_paths(tmp_path):
     return {"state_path": tmp_path / "s.json", "watches_path": tmp_path / "w.json"}
 
 
+def add_watch(cfg, paths, user, destino="MAD", maximo=None, fetch=None):
+    req = {"acao": "vigiar", "destino": destino, "ida": "20/11", "volta": "22/11", "user": user}
+    if maximo:
+        req["max"] = maximo
+    fw.handle_pedido(cfg, req, fetch=fetch or fake_fetch({}), sleep=lambda s: None, today=TODAY, **paths)
+
+
 def test_vigiar_list_parar(cfg, tmp_path, discord):
     paths = watch_paths(tmp_path)
     fetch = fake_fetch({("OPO", "MAD"): 60, ("MAD", "OPO"): 50})
@@ -386,7 +355,36 @@ def test_run_watches_alerts_once(cfg, tmp_path, discord):
     fw.run_watches(cfg, fetch=cheap, sleep=lambda s: None, today=TODAY, **paths)
     assert len(discord) == 1                                   # mesmo preço: não repete
     fw.run_watches(cfg, summary=True, fetch=cheap, sleep=lambda s: None, today=TODAY, **paths)
-    assert "👀 **Vigilâncias**" in discord[-1] and "agora 80 €" in discord[-1]
+    assert "Resumo diário** <@42>" in discord[-1] and "80 EUR/pessoa" in discord[-1]
+
+
+def test_daily_summary_is_per_person_with_top_n(cfg, tmp_path, discord):
+    paths = watch_paths(tmp_path)
+    add_watch(cfg, paths, user="42", destino="MAD", maximo=100)
+    add_watch(cfg, paths, user="7", destino="Las Vegas")                # sem limite: só resumo
+    add_watch(cfg, paths, user="42", destino="BCN")
+    discord.clear()
+    prices = {("OPO", "MAD"): 300, ("MAD", "OPO"): 300, ("OPO", "LAS"): 400, ("LAS", "OPO"): 400}
+    fw.run_watches(cfg, summary=True, fetch=fake_fetch(prices), sleep=lambda s: None, today=TODAY, **paths)
+    mine = next(m for m in discord if "<@42>" in m)
+    rodrigo = next(m for m in discord if "<@7>" in m)
+    assert len(discord) == 2                                  # uma mensagem por pessoa, sem alertas
+    assert "#1 OPO ⇄ MAD" in mine and "limite 100 €" in mine and "#3 OPO ⇄ BCN" in mine
+    assert "Para já não encontrei voos" in mine               # BCN sem voos
+    assert "#2 OPO ⇄ LAS" in rodrigo and "800 EUR/pessoa" in rodrigo and "MAD" not in rodrigo
+
+
+def test_resumo_only_shows_your_trips_and_keeps_state(cfg, tmp_path, discord):
+    paths = watch_paths(tmp_path)
+    add_watch(cfg, paths, user="42", destino="MAD")
+    add_watch(cfg, paths, user="7", destino="LAS")
+    prices = {("OPO", "MAD"): 30, ("MAD", "OPO"): 30, ("OPO", "LAS"): 400, ("LAS", "OPO"): 400}
+    fw.handle_pedido(cfg, {"acao": "resumo", "user": "7"}, fetch=fake_fetch(prices),
+                     sleep=lambda s: None, today=TODAY, **paths)
+    assert "📊 **Resumo**" in discord[-1] and "LAS" in discord[-1] and "MAD" not in discord[-1]
+    assert not paths["state_path"].exists()
+    fw.handle_pedido(cfg, {"acao": "resumo", "user": "99"}, today=TODAY, **paths)
+    assert discord[-1].startswith("❌") and "/vigiar" in discord[-1]
 
 
 def test_watch_already_under_limit_not_realerted(cfg, tmp_path, discord):
@@ -408,10 +406,28 @@ def test_expired_watches_are_ignored(cfg, tmp_path, discord):
     assert fw.active_watches(fw.load_watches(paths["watches_path"]), later) == []
 
 
-def test_vigiar_needs_max(cfg, tmp_path, discord):
-    fw.handle_pedido(cfg, {"acao": "vigiar", "destino": "MAD", "ida": "20/11", "volta": "22/11"},
-                     today=TODAY, **watch_paths(tmp_path))
+def test_vigiar_without_max_never_alerts(cfg, tmp_path, discord):
+    paths = watch_paths(tmp_path)
+    cheap = fake_fetch({("OPO", "MAD"): 10, ("MAD", "OPO"): 10})
+    add_watch(cfg, paths, user="42", fetch=cheap)
+    assert "Vigilância #1 criada" in discord[-1] and "limite" not in discord[-1]
+    assert fw.load_watches(paths["watches_path"])[0]["max"] is None
+    discord.clear()
+    fw.run_watches(cfg, fetch=cheap, sleep=lambda s: None, today=TODAY, **paths)
+    assert discord == []
+    fw.handle_pedido(cfg, {"acao": "vigiar", "destino": "MAD", "ida": "20/11", "volta": "22/11", "max": 0},
+                     today=TODAY, **paths)
     assert discord[-1].startswith("❌")
+
+
+def test_watch_limit_is_per_person(cfg, tmp_path, discord, monkeypatch):
+    monkeypatch.setattr(fw, "MAX_WATCHES", 1)
+    paths = watch_paths(tmp_path)
+    add_watch(cfg, paths, user="42")
+    add_watch(cfg, paths, user="7")
+    assert "#2 criada" in discord[-1]
+    add_watch(cfg, paths, user="42")
+    assert discord[-1].startswith("❌ Já tens 1")
 
 
 def test_format_arrival_next_day():
@@ -427,6 +443,8 @@ def test_countries():
     assert fw.resolve_airports("Países  Baixos") == ["AMS", "EIN", "RTM"]
     assert fw.resolve_airports("holanda, BRU") == ["AMS", "EIN", "RTM", "BRU"]
     assert "MAD" in fw.resolve_airports("espanha")
+    assert fw.resolve_airports("Las Vegas") == ["LAS"]                    # cidade com várias palavras
+    assert fw.resolve_airports("nova  iorque, LIS") == ["JFK", "EWR", "LIS"]
 
 
 def test_country_request(cfg):
@@ -552,23 +570,28 @@ def test_parallel_search_same_result(cfg):
 
 
 # ---------------------------------------------------------------- /historico
-def test_historico_koningsdag(cfg, tmp_path, monkeypatch):
-    hist = tmp_path / "legs.csv"
-    for when, price in [("2026-10-19T07:00:00+00:00", 100), ("2026-10-20T07:00:00+00:00", 90),
-                        ("2026-10-21T07:00:00+00:00", 95)]:
-        fw.append_history([leg("OPO", "AMS", "2027-04-25", price), leg("AMS", "OPO", "2027-04-28", 70)], when, hist)
-    pts = fw.koningsdag_series(cfg, hist)
-    assert [y for _, y in pts] == [170, 160, 165]
+def test_historico_defaults_to_your_first_watch(cfg, tmp_path, discord, monkeypatch):
+    paths = watch_paths(tmp_path)
+    add_watch(cfg, paths, user="7", destino="LAS")
+    add_watch(cfg, paths, user="42", destino="MAD", maximo=150)
+    for price in [170, 160, 165]:
+        fw.run_watches(cfg, fetch=fake_fetch({("OPO", "MAD"): price - 70, ("MAD", "OPO"): 70}),
+                       sleep=lambda s: None, today=TODAY, **paths)
     sent = []
     monkeypatch.setattr(fw, "send_discord_file", lambda text, data, name, dry=False: sent.append((text, data)))
-    fw.handle_pedido(cfg, {"acao": "historico"}, history_path=hist, **watch_paths(tmp_path))
+    fw.handle_pedido(cfg, {"acao": "historico", "user": "42"}, today=TODAY, **paths)
     text, png = sent[0]
-    assert "Agora **165 €** · mínimo 160 €" in text and png[:8] == b"\x89PNG\r\n\x1a\n"
+    assert "vigilância #2" in text and "Agora **165 €** · mínimo 160 €" in text
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
 
 
 def test_historico_needs_data(cfg, tmp_path, discord):
-    fw.handle_pedido(cfg, {"acao": "historico"}, history_path=tmp_path / "nada.csv", **watch_paths(tmp_path))
-    assert discord[-1].startswith("❌")
+    paths = watch_paths(tmp_path)
+    fw.handle_pedido(cfg, {"acao": "historico", "user": "42"}, today=TODAY, **paths)
+    assert discord[-1].startswith("❌") and "/vigiar" in discord[-1]
+    add_watch(cfg, paths, user="42")
+    fw.handle_pedido(cfg, {"acao": "historico", "user": "42"}, today=TODAY, **paths)
+    assert discord[-1].startswith("❌ Ainda não há medições")
 
 
 def test_other_origin_needs_time_to_get_there(cfg, monkeypatch):

@@ -1,8 +1,7 @@
+data/*
+!data/.gitkeep
 .env
 __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
-node_modules/
-.wrangler/
-.dev.vars

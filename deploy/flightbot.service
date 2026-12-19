@@ -1,0 +1,15 @@
+# Serviço do utilizador (systemd --user). Instalar na VM com deploy/install.sh.
+[Unit]
+Description=FlightBot (bot do Discord)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=%h/flightbot
+ExecStart=%h/flightbot/.venv/bin/python src/bot.py
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target

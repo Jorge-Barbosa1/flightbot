@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Koningsdag flight watch.
+"""FlightBot: vigia preços de voos e avisa no Discord.
 
-Vigia preços de voos Porto -> Países Baixos (e aeroportos vizinhos com comboio
-para Amesterdão) à volta do Koningsdag (27 abril 2027) e avisa no Discord
-(webhook) quando aparece uma viagem abaixo do limite definido.
+Cada pessoa vigia as suas viagens (/vigiar no Discord, guardadas em
+data/watches.json). Nas corridas agendadas cada vigilância é pesquisada, avisa
+no canal quando fica abaixo do limite, e uma vez por dia cada pessoa recebe o
+seu resumo com o top N de cada viagem (também a pedido, com /resumo).
 
 Pesquisa a ida e a volta em separado (só ida), o que permite misturar
 companhias e aeroportos: ex. ir pela Ryanair para Weeze e voltar de Amesterdão.
-Nos aeroportos de `roundtrip_airports` pesquisa também ida e volta na mesma
-companhia, e fica com a opção mais barata.
+Nos aeroportos de `roundtrip` de cada vigilância pesquisa também ida e volta na
+mesma companhia, e fica com a opção mais barata.
 
 Uso:
-    python src/flightwatch.py                # corre as pesquisas e envia alertas
+    python src/flightwatch.py                # pesquisa as vigilâncias e envia alertas
     python src/flightwatch.py --dry-run      # não envia nada ao Discord, só imprime
-    python src/flightwatch.py --summary      # envia o top N mais baratos (resumo diário)
+    python src/flightwatch.py --summary      # + resumo diário de cada pessoa
     python src/flightwatch.py --test-discord # envia uma mensagem de teste ao webhook
 
 Pedido à medida (manda os N melhores para essas datas, sem mexer nos alertas):
@@ -23,16 +24,12 @@ Pedido à medida (manda os N melhores para essas datas, sem mexer nos alertas):
     python src/flightwatch.py --destino Roma --quando "fins de semana de novembro" --bagagem cabine
     python src/flightwatch.py --pedido-json '{"acao": "flight", "destino": "MAD", ...}'  # vindo do Discord
 
-Vigilâncias (criadas no Discord com /vigiar) ficam em data/watches.json e são
-verificadas em cada corrida agendada, a seguir ao Koningsdag.
-
 Outros comandos do Discord: /explorar (para onde é mais barato?) e /historico
-(gráfico da evolução do preço).
+(gráfico da evolução do preço). Os comandos chegam pelo bot (src/bot.py).
 """
 from __future__ import annotations
 
 import argparse
-import csv
 import itertools
 import json
 import os
@@ -51,11 +48,8 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.yaml"
 STATE_PATH = ROOT / "data" / "state.json"
-HISTORY_PATH = ROOT / "data" / "legs.csv"
 WATCHES_PATH = ROOT / "data" / "watches.json"
-MAX_WATCHES = 10
-
-HISTORY_FIELDS = ["checked_at", "from", "to", "date", "price", "airlines", "stops", "currency", "return"]
+MAX_WATCHES = 10     # por pessoa
 
 MONTHS_PT = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
 
@@ -156,7 +150,7 @@ def date_pairs(cfg: dict) -> list[tuple[str, str]]:
 
 def search_origins(cfg: dict) -> dict[str, list[str] | None]:
     """Outros aeroportos de partida -> para que destinos (None = todos).
-    Por defeito os `extra_origins` do config (vigilância do Koningsdag)."""
+    Nas vigilâncias vem de `search_origins`; senão, os `extra_origins` do config."""
     if "search_origins" in cfg:
         return cfg["search_origins"] or {}
     return cfg.get("extra_origins") or {}
@@ -386,6 +380,11 @@ CITY_AIRPORTS = {
     "atenas": ["ATH"], "istambul": ["IST", "SAW"], "marraquexe": ["RAK"], "nice": ["NCE"],
     "lyon": ["LYS"], "marselha": ["MRS"], "toulouse": ["TLS"], "bordeus": ["BOD"], "nantes": ["NTE"],
     "luxemburgo": ["LUX"], "malta": ["MLA"],
+    # longo curso
+    "nova iorque": ["JFK", "EWR"], "new york": ["JFK", "EWR"], "boston": ["BOS"], "miami": ["MIA"],
+    "orlando": ["MCO"], "chicago": ["ORD"], "las vegas": ["LAS"], "los angeles": ["LAX"],
+    "san francisco": ["SFO"], "toronto": ["YYZ"], "montreal": ["YUL"], "cancun": ["CUN"],
+    "são paulo": ["GRU"], "sao paulo": ["GRU"], "rio de janeiro": ["GIG"], "dubai": ["DXB"],
 }
 
 
@@ -423,12 +422,12 @@ COUNTRY_AIRPORTS = {
 
 def resolve_airports(text: str) -> list[str]:
     """'Madrid' -> ['MAD'], 'MAD' -> ['MAD'], 'MAD,BCN' -> ['MAD', 'BCN'],
-    'Holanda' -> todos os aeroportos principais do país."""
+    'Holanda' -> todos os aeroportos principais do país, 'Las Vegas' -> ['LAS']."""
     codes: list[str] = []
     for chunk in text.split(","):
         key = " ".join(chunk.lower().split())
-        if key in COUNTRY_AIRPORTS:
-            codes += COUNTRY_AIRPORTS[key]
+        if key in COUNTRY_AIRPORTS or key in CITY_AIRPORTS:
+            codes += COUNTRY_AIRPORTS.get(key) or CITY_AIRPORTS[key]
             continue
         for part in chunk.replace("/", " ").split():
             if part.lower() in COUNTRY_AIRPORTS:
@@ -510,6 +509,8 @@ def apply_request(cfg: dict, ida: str | None, volta: str | None, top: int | None
         new["airports"] = {c: {"name": c, "ground_cost": 0} for c in codes}
         new["roundtrip_airports"] = codes[:3]
         new["stay_city"] = None
+    elif "airports" not in cfg:
+        raise ValueError("Falta o destino.")
     if chegar_ate is not None:
         # nos bilhetes de ida e volta o Google só diz a hora da ida: não dá para filtrar a volta
         new["roundtrip_airports"] = []
@@ -733,31 +734,7 @@ def save_state(state: dict, path: Path = STATE_PATH) -> None:
     path.write_text(json.dumps(state, indent=2, sort_keys=True, ensure_ascii=False), encoding="utf-8")
 
 
-def append_history(legs: list[Leg], when: str, path: Path = HISTORY_PATH) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    new_file = not path.exists()
-    with open(path, "a", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        if new_file:
-            w.writerow(HISTORY_FIELDS)
-        for leg in legs:
-            w.writerow([when, leg.frm, leg.to, leg.day, leg.price, leg.airlines, leg.stops, leg.currency,
-                        leg.ret_day or ""])
-
-
-# ---------------------------------------------------------------- alertas
-def should_alert(trip: Trip, state: dict, cfg: dict) -> bool:
-    """Alerta se o total estiver abaixo do limite E for novo ou tiver baixado o
-    suficiente face ao último total alertado (evita spam)."""
-    a = cfg["alerts"]
-    if trip.total > a["max_price_per_person"]:
-        return False
-    last = state.get(trip.key, {}).get("last_alerted")
-    if last is None:
-        return True
-    return trip.total <= last - a["min_drop_to_realert"]
-
-
+# ---------------------------------------------------------------- mensagens
 WEEKDAYS_PT = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
 
 
@@ -936,80 +913,27 @@ def button_rows(buttons: list) -> list:
 
 
 # ---------------------------------------------------------------- execução
-def run(cfg: dict, dry_run: bool = False, summary: bool = False,
-        fetch=fetch_cheapest, state_path: Path = STATE_PATH,
-        history_path: Path = HISTORY_PATH, sleep=time.sleep,
-        request: str | None = None) -> int:
-    """`request`: título de um pedido à medida. Manda o top N para o Discord
-    (mesmo que não haja nada) e não mexe no estado dos alertas."""
-    state = load_state(state_path)
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    errors: list[str] = []
-    legs, all_failed = search_all(cfg, fetch, sleep, errors)
-    if all_failed:
-        print("Todas as pesquisas falharam (o Google pode estar a bloquear este IP).")
-    if request and not legs and all_failed:
+def run(cfg: dict, request: str, dry_run: bool = False, fetch=fetch_cheapest,
+        sleep=time.sleep) -> int:
+    """Pedido à medida (/flight) com o título `request`: manda o top N para o
+    Discord (mesmo que não haja nada). Não mexe no estado."""
+    legs, all_failed = search_all(cfg, fetch, sleep)
+    if not legs and all_failed:
         send_discord("❌ Não consegui pesquisar agora (o Google pode estar a bloquear). "
                      "Tenta outra vez daqui a bocado.", dry_run)
         return 0
-    if not request:
-        health_check(state, bool(legs), errors, dry_run)
-        if all_failed:
-            if not dry_run:
-                save_state(state, state_path)
-            return 0          # o aviso já foi tratado; não vale a pena falhar o workflow
 
-    if not dry_run and not request:  # o histórico é só da vigilância do Koningsdag
-        append_history(legs, now, history_path)
-
-    per_pair = cfg.get("request", {}).get("per_pair", cfg["alerts"]["summary_top_n"]) if request else 1
-    trips = build_trips(legs, cfg, per_pair=per_pair)
-    for t in trips:
-        how = f"ida e volta {t.out.to}" if t.ret is None else f"{t.out.to} / {t.ret.frm}"
-        print(f"  viagem {t.key}: {t.total:.0f} ({how})")
-
-    if request:
-        top = trips[: cfg["alerts"]["summary_top_n"]]
-        extra = " (voos + comboio, por pessoa)" if any(ground_cost(cfg, a) for a in cfg["airports"]) \
-            else " (por pessoa)"
-        body = f"🔎 **Pedido: {request}**{extra}\n\n"
-        body += "\n\n".join(format_alert(t, cfg) for t in top) if top else "Não encontrei voos para essas datas."
-        if top:
-            body += "\n\n👀 Carrega num botão para vigiar essas datas e seres avisado quando baixar."
-        rows = button_rows([watch_button(f"👀 {i}. {fmt_day(t.out.day)} → {fmt_day(t.ret_day)}", t, cfg)
-                            for i, t in enumerate(top[:5], 1)])
-        send_discord(body, dry_run, rows)
-        return 0
-
-    if summary:
-        top = trips[: cfg["alerts"]["summary_top_n"]]
-        if top:
-            body = "📊 **Resumo diário – viagens mais baratas agora** (voos + comboio, por pessoa)\n\n"
-            body += "\n\n".join(format_alert(t, cfg) for t in top)
-            send_discord(body, dry_run)
-    else:
-        # várias datas costumam partilhar o mesmo voo barato: junta tudo numa mensagem
-        hits = [t for t in trips if should_alert(t, state, cfg)]
-        if hits:
-            send_discord("🚨 **Preço abaixo do limite!**\n\n"
-                         + "\n\n".join(format_alert(t, cfg) for t in hits), dry_run)
-        for trip in hits:
-            state.setdefault(trip.key, {})["last_alerted"] = trip.total
-
-    if trips:
-        signal = trend_signal(state.setdefault("_trend", {}), trips[0].total, now,
-                              cfg["alerts"]["min_drop_to_realert"], "Koningsdag")
-        if signal:
-            send_discord(signal + "\n\n" + format_alert(trips[0], cfg), dry_run)
-
-    for trip in trips:
-        s = state.setdefault(trip.key, {})
-        s["last_seen"] = trip.total
-        s["best_seen"] = min(trip.total, s.get("best_seen", trip.total))
-        s["updated"] = now
-
-    if not dry_run:
-        save_state(state, state_path)
+    trips = build_trips(legs, cfg, per_pair=cfg.get("request", {}).get("per_pair", 1))
+    top = trips[: cfg["alerts"]["summary_top_n"]]
+    extra = " (voos + comboio, por pessoa)" if any(ground_cost(cfg, a) for a in cfg["airports"]) \
+        else " (por pessoa)"
+    body = f"🔎 **Pedido: {request}**{extra}\n\n"
+    body += "\n\n".join(format_alert(t, cfg) for t in top) if top else "Não encontrei voos para essas datas."
+    if top:
+        body += "\n\n👀 Carrega num botão para vigiar essas datas e seres avisado quando baixar."
+    rows = button_rows([watch_button(f"👀 {i}. {fmt_day(t.out.day)} → {fmt_day(t.ret_day)}", t, cfg)
+                        for i, t in enumerate(top[:5], 1)])
+    send_discord(body, dry_run, rows)
     return 0
 
 
@@ -1017,7 +941,7 @@ HEALTH_BAD_RUNS = 2   # execuções seguidas sem voos até avisar
 
 
 def health_check(state: dict, ok: bool, errors: list[str], dry_run: bool = False) -> None:
-    """Avisa no Discord quando o Koningsdag deixa de devolver voos (o Google a
+    """Avisa no Discord quando as vigilâncias deixam de devolver voos (o Google a
     bloquear ou a página a mudar) e quando volta a funcionar. Uma vez de cada."""
     h = state.setdefault("_health", {"bad_runs": 0, "alerted": False})
     if ok:
@@ -1032,7 +956,8 @@ def health_check(state: dict, ok: bool, errors: list[str], dry_run: bool = False
         send_discord(
             f"⚠️ **O FlightBot não está a conseguir pesquisar voos** ({h['bad_runs']} execuções seguidas).\n"
             f"{why}\nPode ser o Google a bloquear os pedidos ou a página ter mudado. Enquanto isto durar "
-            "não chegam alertas. Vê os detalhes em GitHub → Actions. Aviso outra vez quando voltar ao normal.",
+            "não chegam alertas. Detalhes na VM: `journalctl --user -u flightbot`. "
+            "Aviso outra vez quando voltar ao normal.",
             dry_run)
         h["alerted"] = True
 
@@ -1074,27 +999,6 @@ def search_all(cfg: dict, fetch=fetch_cheapest, sleep=time.sleep,
 
 
 # ---------------------------------------------------------------- histórico (gráfico)
-def koningsdag_series(cfg: dict, path: Path = HISTORY_PATH) -> list[tuple[datetime, float]]:
-    """Melhor total (voos + comboio) de cada corrida, a partir de data/legs.csv."""
-    if not path.exists():
-        return []
-    runs: dict[str, list[Leg]] = {}
-    with open(path, encoding="utf-8", newline="") as f:
-        for row in csv.DictReader(f):
-            try:
-                runs.setdefault(row["checked_at"], []).append(Leg(
-                    row["from"], row["to"], row["date"], float(row["price"]), row["airlines"],
-                    int(row["stops"]), row["currency"], row.get("return") or None))
-            except (KeyError, ValueError):
-                continue
-    series = []
-    for when, legs in sorted(runs.items()):
-        trips = build_trips(legs, cfg)
-        if trips:
-            series.append((datetime.fromisoformat(when), trips[0].total))
-    return series
-
-
 def price_chart(points: list[tuple[datetime, float]], title: str, limit: float | None = None) -> bytes:
     """PNG com a evolução do melhor preço. Fundo escuro como o do Discord, uma
     linha de 2px, pontos no mínimo e no valor atual, e o limite como referência."""
@@ -1212,27 +1116,27 @@ def watch_cfg(cfg: dict, w: dict) -> dict:
                      else {a: {"name": a, "ground_cost": 0} for a in w["airports"]}),
         "roundtrip_airports": w["roundtrip"],
         "search_origins": w.get("search_origins", {}),
-        "stay_city": None,
+        "stay_city": w.get("stay_city"),
         "dates": w["dates"],
         "search": {**cfg["search"], "carry_on_bags": w.get("carry_on_bags", 0), "options_per_search": 1,
                    "passengers": w.get("passengers", cfg["search"]["passengers"])},
-        "alerts": {**cfg["alerts"], "max_price_per_person": w["max"]},
         "max_queries_per_run": None,
     }
 
 
 def check_watch(cfg: dict, w: dict, wstate: dict, now: str, fetch=fetch_cheapest,
-                sleep=time.sleep) -> tuple[list[str], Trip | None]:
-    """Pesquisa uma vigilância. Devolve as mensagens a enviar e a melhor viagem."""
+                sleep=time.sleep, errors: list | None = None) -> tuple[list[str], list[Trip]]:
+    """Pesquisa uma vigilância. Devolve as mensagens a enviar e as viagens
+    (a mais barata de cada par de datas, ordenadas por preço)."""
     wc = watch_cfg(cfg, w)
-    legs, _ = search_all(wc, fetch, sleep)
+    legs, _ = search_all(wc, fetch, sleep, errors)
     trips = build_trips(legs, wc)
     if not trips:
-        return [], None
+        return [], []
     best = trips[0]
     min_drop = cfg["alerts"]["min_drop_to_realert"]
     msgs = []
-    under = [t for t in trips if t.total <= w["max"]]
+    under = [t for t in trips if w.get("max") and t.total <= w["max"]]
     last = wstate.get("last_alerted")
     if under and (last is None or best.total <= last - min_drop):
         who = f"<@{w['user']}> " if w.get("user") else ""
@@ -1245,43 +1149,78 @@ def check_watch(cfg: dict, w: dict, wstate: dict, now: str, fetch=fetch_cheapest
     wstate["last_seen"] = best.total
     wstate["best_seen"] = min(best.total, wstate.get("best_seen", best.total))
     wstate["updated"] = now
-    return msgs, best
+    return msgs, trips
+
+
+def limit_text(w: dict) -> str:
+    return f" · limite {w['max']} €" if w.get("max") else ""
+
+
+def watch_block(cfg: dict, w: dict, trips: list[Trip]) -> str:
+    """Uma vigilância no resumo: título e o top N das viagens."""
+    head = f"🧳 **#{w['id']} {w['label']}**{limit_text(w)}"
+    if not trips:
+        return f"{head}\nPara já não encontrei voos para essas datas."
+    wc = watch_cfg(cfg, w)
+    return f"{head}\n\n" + "\n\n".join(format_alert(t, wc) for t in trips[: cfg["alerts"]["summary_top_n"]])
 
 
 def run_watches(cfg: dict, dry_run: bool = False, summary: bool = False, fetch=fetch_cheapest,
                 state_path: Path = STATE_PATH, watches_path: Path = WATCHES_PATH,
                 sleep=time.sleep, today: date | None = None) -> int:
     """Corrida agendada: verifica cada vigilância ativa (alertas no canal) e,
-    no resumo diário, junta uma linha por vigilância."""
+    no resumo diário, manda a cada pessoa o top N de cada uma das suas viagens."""
     watches = active_watches(load_watches(watches_path), today)
     if not watches:
         return 0
     state = load_state(state_path)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    lines = []
+    errors: list[str] = []
+    found = False
+    blocks: dict[str | None, list[str]] = {}
     for w in watches:
         print(f"Vigilância #{w['id']}: {w['label']}")
         wstate = state.setdefault(f"watch:{w['id']}", {})
         if wstate.get("last_alerted") is None and w.get("alerted_at_creation") is not None:
             wstate["last_alerted"] = w["alerted_at_creation"]   # já foi mostrado ao criar
-        msgs, best = check_watch(cfg, w, wstate, now, fetch, sleep)
+        msgs, trips = check_watch(cfg, w, wstate, now, fetch, sleep, errors)
+        found = found or bool(trips)
         for m in msgs:
             send_discord(m, dry_run)
-        now_txt = f"{best.total:.0f} €" if best else "sem voos"
-        lines.append(f"**#{w['id']}** {w['label']} · limite {w['max']} € · agora {now_txt}")
-    if summary and lines:
-        send_discord("👀 **Vigilâncias**\n" + "\n".join(lines), dry_run)
+        blocks.setdefault(w.get("user"), []).append(watch_block(cfg, w, trips))
+    health_check(state, found, errors, dry_run)
+    if summary:
+        for user, parts in blocks.items():
+            who = f" <@{user}>" if user else ""
+            send_discord(f"📊 **Resumo diário**{who} – viagens mais baratas agora (por pessoa)\n\n"
+                         + "\n\n".join(parts), dry_run)
     if not dry_run:
         save_state(state, state_path)
     return 0
 
 
+def resumo(cfg: dict, user: str | None, dry_run: bool = False, fetch=fetch_cheapest,
+           sleep=time.sleep, watches_path: Path = WATCHES_PATH, today: date | None = None) -> int:
+    """/resumo: o resumo diário de quem pediu, já. Pesquisa agora mas não mexe
+    no estado (não conta para os alertas nem para o histórico)."""
+    mine = [w for w in active_watches(load_watches(watches_path), today) if w.get("user") == user]
+    if not mine:
+        raise ValueError("Ainda não estás a vigiar nenhuma viagem. Cria uma com `/vigiar`.")
+    parts = []
+    for w in mine:
+        wc = watch_cfg(cfg, w)
+        wc["search"]["workers"] = cfg["search"].get("explore_workers", 6)
+        legs, _ = search_all(wc, fetch, sleep)
+        parts.append(watch_block(cfg, w, build_trips(legs, wc)))
+    send_discord("📊 **Resumo** – viagens mais baratas agora (por pessoa)\n\n" + "\n\n".join(parts), dry_run)
+    return 0
+
+
 def handle_pedido(cfg: dict, req: dict, dry_run: bool = False, fetch=fetch_cheapest,
                   sleep=time.sleep, state_path: Path = STATE_PATH,
-                  watches_path: Path = WATCHES_PATH, today: date | None = None,
-                  history_path: Path = HISTORY_PATH) -> int:
+                  watches_path: Path = WATCHES_PATH, today: date | None = None) -> int:
     """Pedidos vindos do Discord: /flight, /vigiar, /vigilancias, /parar,
-    /explorar e /historico. A resposta vai para quem perguntou (DISCORD_REPLY_URL)."""
+    /resumo, /explorar e /historico. A resposta vai para quem perguntou (DISCORD_REPLY_URL)."""
     acao = req.get("acao") or "flight"
     user = req.get("user")
 
@@ -1300,7 +1239,7 @@ def handle_pedido(cfg: dict, req: dict, dry_run: bool = False, fetch=fetch_cheap
                 seen = state.get(f"watch:{w['id']}", {}).get("last_seen")
                 now_txt = f" · agora {seen:.0f} €" if seen is not None else ""
                 who = f" · <@{w['user']}>" if w.get("user") else ""
-                lines.append(f"**#{w['id']}** {w['label']} · limite {w['max']} €{now_txt}{who}")
+                lines.append(f"**#{w['id']}** {w['label']}{limit_text(w)}{now_txt}{who}")
             send_discord("📋 **Vigilâncias ativas**\n" + "\n".join(lines)
                          + "\n\nPara parar uma: `/parar id:N`", dry_run)
             return 0
@@ -1319,21 +1258,25 @@ def handle_pedido(cfg: dict, req: dict, dry_run: bool = False, fetch=fetch_cheap
             send_discord(f"🛑 Vigilância #{wid} parada ({w['label']}).", dry_run)
             return 0
 
+        if acao == "resumo":
+            return resumo(cfg, user, dry_run, fetch, sleep, watches_path, today)
+
         if acao == "historico":
             wid = num("id")
             if wid:
                 w = next((x for x in load_watches(watches_path) if x["id"] == wid), None)
                 if w is None:
                     raise ValueError(f"Não há nenhuma vigilância #{wid}. Vê a lista com `/vigilancias`.")
-                raw = load_state(state_path).get(f"watch:{wid}", {}).get("trend", {}).get("series", [])
-                points = [(datetime.fromisoformat(a), float(b)) for a, b in raw]
-                title, limit = f"Vigilância #{wid}: melhor preço por pessoa", w["max"]
-                head = f"📉 **Histórico da vigilância #{wid}** ({w['label']})"
-            else:
-                points = koningsdag_series(cfg, history_path)
-                title = "Koningsdag: melhor preço por pessoa (voos + comboio)"
-                limit = cfg["alerts"]["max_price_per_person"]
-                head = "📉 **Histórico do Koningsdag**"
+            else:   # sem id: a primeira de quem pediu
+                w = next((x for x in active_watches(load_watches(watches_path), today)
+                          if x.get("user") == user), None)
+                if w is None:
+                    raise ValueError("Ainda não estás a vigiar nenhuma viagem. Cria uma com `/vigiar`.")
+                wid = w["id"]
+            raw = load_state(state_path).get(f"watch:{wid}", {}).get("trend", {}).get("series", [])
+            points = [(datetime.fromisoformat(a), float(b)) for a, b in raw]
+            title, limit = f"Vigilância #{wid}: melhor preço por pessoa", w.get("max")
+            head = f"📉 **Histórico da vigilância #{wid}** ({w['label']})"
             if len(points) < 2:
                 raise ValueError("Ainda não há medições suficientes para um gráfico (são feitas 3x por dia).")
             send_discord_file(f"{head}\n{series_summary(points)}", price_chart(points, title, limit),
@@ -1349,16 +1292,15 @@ def handle_pedido(cfg: dict, req: dict, dry_run: bool = False, fetch=fetch_cheap
                            bagagem=req.get("bagagem"), pessoas=num("pessoas"))
 
         if acao == "flight":
-            return run(rc, dry_run=dry_run, fetch=fetch, sleep=sleep, state_path=state_path,
-                       request=request_title(rc, req.get("destino")))
+            return run(rc, request_title(rc, req.get("destino")), dry_run=dry_run, fetch=fetch, sleep=sleep)
 
         if acao == "vigiar":
-            limit = num("max")
-            if not limit or limit <= 0:
-                raise ValueError("Falta o preço máximo por pessoa (max).")
+            limit = num("max")      # opcional: sem limite só aparece no resumo
+            if limit is not None and limit <= 0:
+                raise ValueError("O preço máximo (max) tem de ser maior que 0.")
             watches = active_watches(load_watches(watches_path), today)
-            if len(watches) >= MAX_WATCHES:
-                raise ValueError(f"Já há {MAX_WATCHES} vigilâncias ativas. Para uma com `/parar` primeiro.")
+            if sum(1 for x in watches if x.get("user") == user) >= MAX_WATCHES:
+                raise ValueError(f"Já tens {MAX_WATCHES} vigilâncias ativas. Para uma com `/parar` primeiro.")
             w = {
                 "id": max((x["id"] for x in load_watches(watches_path)), default=0) + 1,
                 "user": user,
@@ -1376,16 +1318,24 @@ def handle_pedido(cfg: dict, req: dict, dry_run: bool = False, fetch=fetch_cheap
             legs, _ = search_all(watch_cfg(cfg, w), fetch, sleep)
             trips = build_trips(legs, watch_cfg(cfg, w))
             best = trips[0] if trips else None
-            if best and best.total <= limit:
+            if best and limit and best.total <= limit:
                 w["alerted_at_creation"] = best.total
             if not dry_run:
                 save_watches(watches + [w], watches_path)
-            body = (f"👀 **Vigilância #{w['id']} criada**: {w['label']}, até {limit} €/pessoa.\n"
-                    "Vou ver 3 vezes por dia e aviso no canal quando baixar do limite "
-                    "(e se o preço começar a subir).")
+            if limit:
+                body = (f"👀 **Vigilância #{w['id']} criada**: {w['label']}, até {limit} €/pessoa.\n"
+                        "Vou ver 3 vezes por dia e aviso no canal quando baixar do limite "
+                        "(e se o preço começar a subir).")
+            else:
+                body = (f"👀 **Vigilância #{w['id']} criada**: {w['label']}.\n"
+                        "Vou ver 3 vezes por dia e avisar se o preço começar a subir ou chegar a um mínimo.")
+            body += " Aparece no teu resumo diário e em `/resumo`."
             if best:
-                state_txt = "✅ já está abaixo do limite!" if best.total <= limit else "ainda acima do limite."
-                body += f"\n\nAgora o melhor está a **{best.total:.0f} €/pessoa**, {state_txt}\n\n"
+                state_txt = ""
+                if limit:
+                    state_txt = ", ✅ já está abaixo do limite!" if best.total <= limit else \
+                        ", ainda acima do limite."
+                body += f"\n\nAgora o melhor está a **{best.total:.0f} €/pessoa**{state_txt}\n\n"
                 body += format_alert(best, watch_cfg(cfg, w))
             else:
                 body += "\n\nPara já não encontrei voos para essas datas."
@@ -1479,7 +1429,7 @@ def main() -> int:
     args = p.parse_args()
 
     if args.test_discord:
-        send_discord("✅ Koningsdag flight watch: ligação ao Discord a funcionar.")
+        send_discord("✅ FlightBot: ligação ao Discord a funcionar.")
         return 0
     cfg = load_config(Path(args.config))
 
@@ -1496,8 +1446,7 @@ def main() -> int:
                "chegar_ate": args.chegar_ate, "quando": args.quando, "bagagem": args.bagagem}
         return handle_pedido(cfg, req, dry_run=args.dry_run)
 
-    rc = run(cfg, dry_run=args.dry_run, summary=args.summary)
-    return run_watches(cfg, dry_run=args.dry_run, summary=args.summary) or rc
+    return run_watches(cfg, dry_run=args.dry_run, summary=args.summary)
 
 
 def request_title(cfg: dict, destino: str | None, with_top: bool = True) -> str:
@@ -1509,9 +1458,7 @@ def request_title(cfg: dict, destino: str | None, with_top: bool = True) -> str:
     codes = ", ".join(cfg["airports"])
     if search_origins(cfg) and destino:
         cfg = {**cfg, "origin": "/".join([cfg["origin"], *search_origins(cfg)])}
-    if not destino:
-        where = "Koningsdag"
-    elif is_country(destino):
+    if is_country(destino):
         where = f"{cfg['origin']} ⇄ {destino.strip().title()} ({codes})"
     else:
         where = f"{cfg['origin']} ⇄ {codes}"

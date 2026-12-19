@@ -1,19 +1,10 @@
-"""Regista (ou atualiza) os comandos do FlightBot no Discord.
-
-Uso (uma vez, e de novo sempre que mudares as opções do comando):
-    python discord-worker/register_commands.py <APP_ID>      # pede o token do bot
-    (ou com as variáveis DISCORD_APP_ID e DISCORD_BOT_TOKEN)
-"""
-import getpass
-import os
-import sys
-
-import requests
+"""Os comandos do FlightBot no Discord. O bot (src/bot.py) regista-os ao
+arrancar, por isso basta mudar aqui e reiniciar o serviço."""
 
 STRING, INTEGER = 3, 4
 
 DESTINO = {"type": STRING, "name": "destino", "required": True,
-           "description": "Cidade, país ou código do aeroporto, ex. Madrid, Holanda, MAD"}
+           "description": "Cidade, país ou código do aeroporto, ex. Madrid, Holanda, Las Vegas, MAD"}
 TRIP_OPTIONS = [
     {"type": STRING, "name": "ida",
      "description": "Dia da ida, ex. 23/10 ou 'tarde 23/10' (sair a partir das 17h)"},
@@ -44,10 +35,15 @@ COMMANDS = [
     },
     {
         "name": "vigiar",
-        "description": "Vigia uma viagem 3x por dia e avisa quando ficar abaixo do preço",
-        "options": [DESTINO,
-                    {"type": INTEGER, "name": "max", "required": True, "min_value": 1,
-                     "description": "Preço máximo por pessoa, ida e volta (€)"}] + TRIP_OPTIONS,
+        "description": "Vigia uma viagem: entra no teu resumo diário e avisa quando baixar do max",
+        "options": [DESTINO] + TRIP_OPTIONS + [
+            {"type": INTEGER, "name": "max", "min_value": 1,
+             "description": "Avisar quando ficar abaixo deste preço por pessoa, ida e volta (€). Vazio = só resumo"},
+        ],
+    },
+    {
+        "name": "resumo",
+        "description": "O teu resumo agora: o top 5 de cada viagem que estás a vigiar",
     },
     {
         "name": "explorar",
@@ -61,9 +57,9 @@ COMMANDS = [
     },
     {
         "name": "historico",
-        "description": "Gráfico da evolução do preço (Koningsdag ou uma vigilância)",
+        "description": "Gráfico da evolução do preço de uma vigilância",
         "options": [{"type": INTEGER, "name": "id", "min_value": 1,
-                     "description": "Número da vigilância (vazio = Koningsdag)"}],
+                     "description": "Número da vigilância (vazio = a tua primeira)"}],
     },
     {
         "name": "vigilancias",
@@ -76,30 +72,3 @@ COMMANDS = [
                      "description": "Número da vigilância (vê com /vigilancias)"}],
     },
 ]
-
-
-def main() -> int:
-    app_id = os.environ.get("DISCORD_APP_ID") or (sys.argv[1] if len(sys.argv) > 1 else "")
-    token = os.environ.get("DISCORD_BOT_TOKEN") or (
-        getpass.getpass("Token do bot (não aparece): ").strip() if sys.stdin.isatty() else "")
-    if not app_id or not token:
-        print("Uso: python discord-worker/register_commands.py <APP_ID>  (pede o token do bot)")
-        return 1
-    if token.startswith(("github_pat_", "ghp_")):
-        print("Isso é o token do GitHub. Precisas do token do bot do Discord (Bot -> Reset Token).")
-        return 1
-    if token.count(".") != 2:
-        print(f"Isso não parece um token de bot do Discord ({len(token)} caracteres; um token de bot "
-              "tem ~70 e duas partes separadas por pontos). Confirma que colaste tudo.")
-        return 1
-    r = requests.put(f"https://discord.com/api/v10/applications/{app_id}/commands",
-                     headers={"Authorization": f"Bot {token}"}, json=COMMANDS, timeout=15)
-    if r.ok:
-        print(r.status_code, "registados:", ", ".join(f"/{c['name']}" for c in r.json()))
-    else:
-        print(r.status_code, r.text[:500])
-    return 0 if r.ok else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
