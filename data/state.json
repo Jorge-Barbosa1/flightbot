@@ -82,8 +82,8 @@
     "updated": "2026-12-16T08:30:59+00:00"
   },
   "_health": {
-    "alerted": false,
-    "bad_runs": 1
+    "alerted": true,
+    "bad_runs": 2
   },
   "_trend": {
     "rise_alerted": true,
