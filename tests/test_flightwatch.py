@@ -32,6 +32,17 @@ def leg(frm, to, day, price, airline="Ryanair", ret=None):
     return fw.Leg(frm, to, day, price, airline, 0, "EUR", ret)
 
 
+def alert_text(trip, cfg):
+    return fw.embed_text(fw.trip_embed(trip, cfg))
+
+
+def capture(sent):
+    """Finge o send_discord: guarda o texto da mensagem e o dos cartões."""
+    def fake(text, dry=False, rows=None, embeds=None):
+        sent.append("\n".join([text] + [fw.embed_text(e) for e in embeds or []]))
+    return fake
+
+
 def fake_fetch(prices):
     """prices: {(de, para): preço}; o mesmo preço para todos os dias."""
     def fetch(frm, to, day, ret, cfg):
@@ -100,16 +111,16 @@ def test_roundtrip_ground_cost_counts_both_ways(cfg):
     rt = leg("OPO", "NRN", "2027-04-25", 100, ret="2027-04-28")
     t = fw.build_trips([rt], cfg)[0]
     assert t.total == 100 + 2 * 30
-    msg = fw.format_alert(t, cfg)
+    msg = alert_text(t, cfg)
     assert "Ida e volta" in msg and "OPO ⇄ NRN" in msg and "cada sentido" in msg
 
 
 def test_format_alert_shows_both_legs_and_train(cfg):
     t = fw.Trip(leg("OPO", "NRN", "2027-04-25", 60), leg("AMS", "OPO", "2027-04-28", 70, "Vueling"), 30, 0)
-    msg = fw.format_alert(t, cfg)
+    msg = alert_text(t, cfg)
     assert "dom 25 abr → qua 28 abr" in msg and "3 noites" in msg
-    assert "160 EUR/pessoa" in msg and "320 EUR para 2" in msg
-    assert "Weeze" in msg and "comboio/autocarro ≈ 30 EUR · ~2h30" in msg
+    assert "160 €/pessoa" in msg and "320 €** para 2" in msg
+    assert "+30 € comboio/autocarro" in msg and "Weeze (NRN): ~2h30" in msg
     assert msg.count("comboio") == 1                          # volta é de AMS, sem comboio
 
 
@@ -234,7 +245,7 @@ def test_per_pair_gives_several_options(cfg):
 
 def test_request_sends_top_n_and_keeps_state(cfg, tmp_path, monkeypatch):
     sent = []
-    monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, *a: sent.append(text))
+    monkeypatch.setattr(fw, "send_discord", capture(sent))
     r = fw.apply_request(cfg, "25/04", "28/04", 2, None, today=TODAY)
     fetch = fake_fetch({("OPO", "NRN"): 60, ("OPO", "AMS"): 120, ("AMS", "OPO"): 70, ("NRN", "OPO"): 200})
     fw.run(r, "teste", fetch=fetch, sleep=lambda s: None)
@@ -243,7 +254,7 @@ def test_request_sends_top_n_and_keeps_state(cfg, tmp_path, monkeypatch):
 
 def test_request_with_no_flights_says_so(cfg, tmp_path, monkeypatch):
     sent = []
-    monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, *a: sent.append(text))
+    monkeypatch.setattr(fw, "send_discord", capture(sent))
     fw.run(cfg, "vazio", fetch=fake_fetch({}), sleep=lambda s: None)
     assert "Não encontrei" in sent[0]
 
@@ -309,7 +320,7 @@ def test_trend_new_low():
 @pytest.fixture
 def discord(monkeypatch):
     sent = []
-    monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, *a: sent.append(text))
+    monkeypatch.setattr(fw, "send_discord", capture(sent))
     return sent
 
 
@@ -355,7 +366,7 @@ def test_run_watches_alerts_once(cfg, tmp_path, discord):
     fw.run_watches(cfg, fetch=cheap, sleep=lambda s: None, today=TODAY, **paths)
     assert len(discord) == 1                                   # mesmo preço: não repete
     fw.run_watches(cfg, summary=True, fetch=cheap, sleep=lambda s: None, today=TODAY, **paths)
-    assert "Resumo diário** <@42>" in discord[-1] and "80 EUR/pessoa" in discord[-1]
+    assert "Resumo diário** <@42>" in discord[-1] and "80 €/pessoa" in discord[-1]
 
 
 def test_daily_summary_is_per_person_with_top_n(cfg, tmp_path, discord):
@@ -366,12 +377,14 @@ def test_daily_summary_is_per_person_with_top_n(cfg, tmp_path, discord):
     discord.clear()
     prices = {("OPO", "MAD"): 300, ("MAD", "OPO"): 300, ("OPO", "LAS"): 400, ("LAS", "OPO"): 400}
     fw.run_watches(cfg, summary=True, fetch=fake_fetch(prices), sleep=lambda s: None, today=TODAY, **paths)
-    mine = next(m for m in discord if "<@42>" in m)
+    # uma mensagem por vigilância, sem alertas; a menção só na primeira de cada pessoa
+    assert len(discord) == 3 and sum("Resumo diário" in m for m in discord) == 2
+    mine = "\n".join(m for m in discord if "OPO ⇄ MAD" in m or "OPO ⇄ BCN" in m)
     rodrigo = next(m for m in discord if "<@7>" in m)
-    assert len(discord) == 2                                  # uma mensagem por pessoa, sem alertas
+    assert mine.count("<@42>") == 1
     assert "#1 OPO ⇄ MAD" in mine and "limite 100 €" in mine and "#3 OPO ⇄ BCN" in mine
     assert "Para já não encontrei voos" in mine               # BCN sem voos
-    assert "#2 OPO ⇄ LAS" in rodrigo and "800 EUR/pessoa" in rodrigo and "MAD" not in rodrigo
+    assert "#2 OPO ⇄ LAS" in rodrigo and "800 €/pessoa" in rodrigo and "MAD" not in rodrigo
 
 
 def test_resumo_only_shows_your_trips_and_keeps_state(cfg, tmp_path, discord):
@@ -502,8 +515,8 @@ def test_extra_origins_add_searches_and_home_cost(cfg):
             leg("AMS", "OPO", "2027-04-28", 70)]
     t = fw.build_trips(legs, cfg)[0]
     assert t.out.frm == "LIS" and t.total == 40 + 30 + 70                # 40 + comboio Porto-Lisboa
-    msg = fw.format_alert(t, cfg)
-    assert "Porto → Lisboa ≈ 30 EUR" in msg or "OPO → Lisboa ≈ 30 EUR" in msg
+    msg = alert_text(t, cfg)
+    assert "+30 € OPO → Lisboa" in msg and "OPO ⇄ Lisboa: ~3h" in msg
 
 
 def test_request_multiple_origins(cfg):
@@ -518,14 +531,15 @@ def test_request_multiple_origins(cfg):
 # ---------------------------------------------------------------- alojamento
 def test_stay_links(cfg):
     t = fw.Trip(leg("OPO", "AMS", "2027-04-24", 88), leg("AMS", "OPO", "2027-05-01", 70), 0, 0)
-    links = fw.stay_links(t, cfg)
+    field = fw.stay_links(t, cfg)
+    links = field["name"] + field["value"]
     assert "Alojamento em Amsterdam" in links
     assert "checkin=2027-04-24&checkout=2027-05-01" in links and "group_adults=2" in links
     cfg["stay_city"] = "Utrecht"
-    assert "Alojamento em Utrecht" in fw.stay_links(t, cfg)
+    assert "Alojamento em Utrecht" in fw.stay_links(t, cfg)["name"]
     t2 = fw.Trip(leg("OPO", "XXX", "2027-04-24", 88), leg("XXX", "OPO", "2027-05-01", 70), 0, 0)
     cfg["stay_city"] = None
-    assert fw.stay_links(t2, cfg) == ""
+    assert fw.stay_links(t2, cfg) is None
 
 
 # ---------------------------------------------------------------- botões
@@ -641,7 +655,7 @@ def test_request_with_holidays(cfg):
     title = fw.request_title(r, "MAD")
     assert "Imaculada Conceição (ponte na segunda) (sex 4 dez → ter 8 dez)" in title
     t = fw.Trip(leg("OPO", "MAD", "2026-12-24", 60), leg("MAD", "OPO", "2026-12-27", 50), 0, 0)
-    assert "🎉 Natal" in fw.format_alert(t, r)
+    assert "🎉 Natal" in alert_text(t, r)
     assert len(fw.parse_holidays("próximos 2 feriados", TODAY)[0]) == 2
 
 
@@ -660,3 +674,42 @@ def test_price_is_per_person_when_searching_for_two(cfg, monkeypatch):
     assert found.price == 88 and found.adults == 2
     r = fw.apply_request(cfg, "20/11", "22/11", None, None, destino="MAD", pessoas=4, today=TODAY)
     assert r["search"]["passengers"] == 4
+
+
+# ---------------------------------------------------------------- cartões (embeds)
+def test_trip_embed_layout(cfg):
+    t = fw.Trip(leg("OPO", "NRN", "2027-04-25", 60), leg("AMS", "OPO", "2027-04-28", 70, "Vueling"), 30, 0)
+    e = fw.trip_embed(t, cfg, rank=1, color=fw.GREEN)
+    assert e["title"] == "✈️ 1. 160 €/pessoa · dom 25 abr → qua 28 abr" and e["color"] == fw.GREEN
+    ida, volta, stay = e["fields"]
+    assert ida["inline"] and volta["inline"] and not stay["inline"]
+    assert ida["name"] == "🛫 Ida · dom 25 abr" and "**OPO → NRN** · **60 €**" in ida["value"]
+    assert volta["name"] == "🛬 Volta · qua 28 abr" and "comboio" not in volta["value"]
+    assert "[Google Flights](http://example/x)" in ida["value"]
+    assert e["footer"]["text"] == "🚆 Weeze (NRN): ~2h30"                   # uma vez, no rodapé
+
+
+def test_split_embeds_respects_discord_limits():
+    big = {"title": "x", "description": "y" * 1500}
+    assert [len(c) for c in fw.split_embeds([big] * 5)] == [3, 2]          # 6000 caracteres no total
+    small = {"title": "x"}
+    assert [len(c) for c in fw.split_embeds([small] * 23)] == [10, 10, 3]  # 10 cartões por mensagem
+
+
+def test_send_discord_text_then_embeds_and_buttons(monkeypatch):
+    posts = []
+
+    class R:
+        status_code, text = 200, ""
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "http://hook")
+    monkeypatch.setattr(fw.requests, "post", lambda url, json, timeout: posts.append(json) or R())
+    monkeypatch.setattr(fw.time, "sleep", lambda s: None)
+    rows = fw.button_rows([{"type": 2, "label": "b", "custom_id": "c"}])
+    fw.send_discord("olá <@42>", embeds=[{"title": "t"}] * 12, components=rows)
+    assert len(posts) == 2
+    assert posts[0]["content"] == "olá <@42>" and len(posts[0]["embeds"]) == 10   # menção no texto
+    assert "content" not in posts[1] and len(posts[1]["embeds"]) == 2 and posts[1]["components"] == rows

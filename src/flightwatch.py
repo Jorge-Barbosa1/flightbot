@@ -745,36 +745,47 @@ def fmt_day(d: str, weekday: bool = True) -> str:
     return f"{WEEKDAYS_PT[x.weekday()]} {day}" if weekday else day
 
 
-def format_leg(label: str, leg: Leg, ground: float, cfg: dict, home: float = 0) -> str:
+# cores da barra lateral dos cartões (embeds)
+BLUE, GREEN, ORANGE = 0x5865F2, 0x57F287, 0xE67E22
+
+
+def money(value: float, currency: str = "EUR") -> str:
+    return f"{value:.0f} €" if currency == "EUR" else f"{value:.0f} {currency}"
+
+
+def leg_field(label: str, leg: Leg, ground: float, cfg: dict, home: float = 0) -> tuple[dict, list[str]]:
+    """Um voo como coluna do cartão. Devolve (campo, notas de transporte para o rodapé)."""
     names = cfg["airports"]
     outbound = leg.frm in origin_codes(cfg)
     other = leg.to if outbound else leg.frm
-    name = names.get(other, {}).get("name", other)
-    where = f" ({name})" if name != other else ""
-    stops = "direto" if leg.stops == 0 else f"{leg.stops} escala(s)"
-    if leg.depart:
-        stops += f" · sai {leg.depart}"
-    if leg.arrive and not outbound:
-        stops += f", chega {leg.arrive}"
+    cur = leg.currency
+    stops = "direto" if leg.stops == 0 else f"{leg.stops} escala" + ("s" if leg.stops > 1 else "")
     if leg.ret_day:
-        line = (f"**{label}** {fmt_day(leg.day)} → {fmt_day(leg.ret_day)}: {leg.frm} ⇄ {leg.to}{where} · "
-                f"{leg.price:.0f} {leg.currency} · {leg.airlines} · "
-                f"{stops} na ida")
+        name = f"🔁 {label} · {fmt_day(leg.day)} → {fmt_day(leg.ret_day)}"
+        route = f"{leg.frm} ⇄ {leg.to}"
     else:
-        line = (f"**{label}** {fmt_day(leg.day)}: {leg.frm} → {leg.to}{where} · "
-                f"{leg.price:.0f} {leg.currency} · {leg.airlines} · {stops}")
-    # link mascarado; os <> evitam a pré-visualização gigante do Discord
-    line += f" · [ver no Google Flights](<{leg.google_flights_url()}>)"
+        name = f"{'🛫' if outbound else '🛬'} {label} · {fmt_day(leg.day)}"
+        route = f"{leg.frm} → {leg.to}"
+    lines = [f"**{route}** · **{money(leg.price, cur)}**", f"{leg.airlines} · {stops}"]
+    if leg.depart:
+        hours = leg.depart + (f" → {leg.arrive}" if leg.arrive and not outbound else "")
+        lines.append(f"🕒 {hours}" + (" (ida)" if leg.ret_day else ""))
+    notes = []
     if home:
         airport = leg.frm if outbound else leg.to
         info, home_name = origin_info(cfg, airport), cfg.get("origin_name", cfg["origin"])
-        route = f"{home_name} → {info['name']}" if outbound else f"{info['name']} → {home_name}"
-        line += f"\n  + {route} ≈ {home:.0f} {leg.currency} · {info.get('ground_time', '')}"
+        hop = f"{home_name} → {info['name']}" if outbound else f"{info['name']} → {home_name}"
+        lines.append(f"🚆 +{money(home, cur)} {hop}")
+        if info.get("ground_time"):
+            notes.append(f"🚆 {home_name} ⇄ {info['name']}: {info['ground_time']}")
     if ground:
-        each_way = " (cada sentido)" if leg.ret_day else ""
-        line += (f"\n  + comboio/autocarro{each_way} ≈ {ground:.0f} {leg.currency} · "
-                 f"{names.get(other, {}).get('ground_time', '')}")
-    return line
+        each_way = " cada sentido" if leg.ret_day else ""
+        lines.append(f"🚆 +{money(ground, cur)} comboio/autocarro{each_way}")
+        where = names.get(other, {})
+        if where.get("ground_time"):
+            notes.append(f"🚆 {where.get('name', other)} ({other}): {where['ground_time']}")
+    lines.append(f"[Google Flights]({leg.google_flights_url()})")
+    return {"name": name[:256], "value": "\n".join(lines)[:1024], "inline": True}, notes
 
 
 # aeroporto -> cidade para procurar alojamento (nomes que o Booking/Airbnb percebem)
@@ -800,33 +811,78 @@ AIRPORT_CITY = {
 }
 
 
-def stay_links(trip: Trip, cfg: dict) -> str:
-    """'🏨 Alojamento em Amsterdam: Booking · Airbnb' com as datas da viagem."""
+def stay_links(trip: Trip, cfg: dict) -> dict | None:
+    """Campo '🏨 Alojamento em Amsterdam' com os links do Booking e do Airbnb já
+    com as datas da viagem (None se não se souber a cidade)."""
     city = cfg.get("stay_city") or AIRPORT_CITY.get(trip.out.to)
     if not city:
-        return ""
+        return None
     n, q = cfg["search"]["passengers"], quote(city)
     ci, co = trip.out.day, trip.ret_day
     booking = (f"https://www.booking.com/searchresults.pt-pt.html?ss={q}&checkin={ci}&checkout={co}"
                f"&group_adults={n}&no_rooms=1")
     airbnb = f"https://www.airbnb.pt/s/{q}/homes?checkin={ci}&checkout={co}&adults={n}"
-    return f"🏨 Alojamento em {city}: [Booking](<{booking}>) · [Airbnb](<{airbnb}>)"
+    return {"name": f"🏨 Alojamento em {city}", "value": f"[Booking]({booking}) · [Airbnb]({airbnb})",
+            "inline": False}
 
 
-def format_alert(trip: Trip, cfg: dict) -> str:
+def trip_embed(trip: Trip, cfg: dict, rank: int | None = None, color: int = BLUE) -> dict:
+    """Uma viagem como cartão do Discord: preço e datas no título, ida e volta
+    lado a lado, alojamento por baixo e o transporte em terra no rodapé."""
     n = cfg["search"]["passengers"]
     cur = trip.out.currency
+    num = f"{rank}. " if rank else ""
+    title = f"✈️ {num}{money(trip.total, cur)}/pessoa · {fmt_day(trip.out.day)} → {fmt_day(trip.ret_day)}"
+    nights = f"{trip.nights} noite" + ("s" if trip.nights != 1 else "")
+    desc = f"{nights} · ≈ **{money(trip.total * n, cur)}** para {n}" if n > 1 else nights
     label = (cfg["dates"].get("labels") or {}).get(trip.key)
-    holiday = f" · 🎉 {label}" if label else ""
-    text = (
-        f"✈️ **{fmt_day(trip.out.day)} → {fmt_day(trip.ret_day)}** · {trip.nights} noites · "
-        f"**{trip.total:.0f} {cur}/pessoa** (≈ {trip.total * n:.0f} {cur} para {n}){holiday}\n"
-        + (format_leg("Ida e volta", trip.out, trip.ground_out, cfg) if trip.ret is None else
-           f"{format_leg('Ida', trip.out, trip.ground_out, cfg, trip.home_out)}\n"
-           f"{format_leg('Volta', trip.ret, trip.ground_ret, cfg, trip.home_ret)}")
-    )
+    if label:
+        desc += f" · 🎉 {label}"
+    if trip.ret is None:
+        legs = [leg_field("Ida e volta", trip.out, trip.ground_out, cfg)]
+    else:
+        legs = [leg_field("Ida", trip.out, trip.ground_out, cfg, trip.home_out),
+                leg_field("Volta", trip.ret, trip.ground_ret, cfg, trip.home_ret)]
+    fields = [f for f, _ in legs]
     stay = stay_links(trip, cfg)
-    return f"{text}\n{stay}" if stay else text
+    if stay:
+        fields.append(stay)
+    embed = {"title": title[:256], "description": desc, "color": color, "fields": fields}
+    notes = list(dict.fromkeys(note for _, ns in legs for note in ns))
+    if notes:
+        embed["footer"] = {"text": "\n".join(notes)[:2048]}
+    return embed
+
+
+def embed_size(e: dict) -> int:
+    return (len(e.get("title", "")) + len(e.get("description", "")) + len(e.get("footer", {}).get("text", ""))
+            + sum(len(f["name"]) + len(f["value"]) for f in e.get("fields", [])))
+
+
+def embed_text(e: dict) -> str:
+    """O cartão em texto simples (para o --dry-run e os testes)."""
+    parts = [e.get("title", ""), e.get("description", "")]
+    parts += [f"{f['name']}\n{f['value']}" for f in e.get("fields", [])]
+    if e.get("footer"):
+        parts.append(e["footer"]["text"])
+    return "\n".join(p for p in parts if p)
+
+
+def split_embeds(embeds: list[dict], limit: int = 5800, per_message: int = 10) -> list[list[dict]]:
+    """O Discord aceita até 10 cartões e 6000 caracteres (somando todos) por mensagem."""
+    chunks: list[list[dict]] = []
+    current: list[dict] = []
+    size = 0
+    for e in embeds:
+        s = embed_size(e)
+        if current and (len(current) >= per_message or size + s > limit):
+            chunks.append(current)
+            current, size = [], 0
+        current.append(e)
+        size += s
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 def split_message(text: str, limit: int = 1900) -> list[str]:
@@ -859,23 +915,39 @@ def discord_url() -> str:
     return url
 
 
-def send_discord(text: str, dry_run: bool = False, components: list | None = None) -> None:
-    """Envia texto (partido em mensagens de até 2000 caracteres). Os botões
-    (`components`) vão na última mensagem e só funcionam nas respostas a comandos."""
+def send_discord(text: str, dry_run: bool = False, components: list | None = None,
+                 embeds: list[dict] | None = None) -> None:
+    """Envia texto (partido em mensagens de até 2000 caracteres) e, a seguir, os
+    cartões (`embeds`, partidos pelos limites do Discord). Os botões
+    (`components`) vão na última mensagem e só funcionam nas respostas a comandos.
+    As menções (<@id>) têm de ir no texto: dentro de um cartão não notificam."""
     if dry_run:
         print("[dry-run] Discord:\n" + text + "\n")
+        for e in embeds or []:
+            print("[dry-run] ┃ " + embed_text(e).replace("\n", "\n[dry-run] ┃ ") + "\n")
         for row in components or []:
             print("[dry-run] botões:", [b["label"] for b in row["components"]])
         return
     url = discord_url()
-    chunks = split_message(text)
-    for i, chunk in enumerate(chunks):
-        body = {"content": chunk}
-        if components and i == len(chunks) - 1:
-            body["components"] = components
+    bodies = [{"content": chunk} for chunk in split_message(text)] if text else []
+    for i, group in enumerate(split_embeds(embeds or [])):
+        if i == 0 and bodies:
+            bodies[-1]["embeds"] = group          # os primeiros cartões vão com o fim do texto
+        else:
+            bodies.append({"embeds": group})
+    if components and bodies:
+        bodies[-1]["components"] = components
+    for body in bodies:
+        body["allowed_mentions"] = {"parse": ["users"]}
         r = requests.post(url, json=body, timeout=15)
         if r.status_code == 400 and "components" in body:   # webhook normal não aceita botões
-            r = requests.post(url, json={"content": chunk}, timeout=15)
+            body = {k: v for k, v in body.items() if k != "components"}
+            r = requests.post(url, json=body, timeout=15)
+        if r.status_code == 429:                            # demasiadas mensagens seguidas: espera e repete
+            time.sleep(min(float(r.headers.get("Retry-After", 2)), 30))
+            r = requests.post(url, json=body, timeout=15)
+        if r.status_code >= 400:
+            print(f"Discord recusou a mensagem ({r.status_code}): {r.text[:300]}")
         r.raise_for_status()
         time.sleep(0.5)
 
@@ -927,13 +999,13 @@ def run(cfg: dict, request: str, dry_run: bool = False, fetch=fetch_cheapest,
     top = trips[: cfg["alerts"]["summary_top_n"]]
     extra = " (voos + comboio, por pessoa)" if any(ground_cost(cfg, a) for a in cfg["airports"]) \
         else " (por pessoa)"
-    body = f"🔎 **Pedido: {request}**{extra}\n\n"
-    body += "\n\n".join(format_alert(t, cfg) for t in top) if top else "Não encontrei voos para essas datas."
-    if top:
-        body += "\n\n👀 Carrega num botão para vigiar essas datas e seres avisado quando baixar."
+    body = f"🔎 **Pedido: {request}**{extra}\n"
+    body += "👀 Carrega num botão para vigiar essas datas e seres avisado quando baixar." if top \
+        else "Não encontrei voos para essas datas."
+    embeds = [trip_embed(t, cfg, rank=i, color=GREEN if i == 1 else BLUE) for i, t in enumerate(top, 1)]
     rows = button_rows([watch_button(f"👀 {i}. {fmt_day(t.out.day)} → {fmt_day(t.ret_day)}", t, cfg)
                         for i, t in enumerate(top[:5], 1)])
-    send_discord(body, dry_run, rows)
+    send_discord(body, dry_run, rows, embeds=embeds)
     return 0
 
 
@@ -1125,9 +1197,9 @@ def watch_cfg(cfg: dict, w: dict) -> dict:
 
 
 def check_watch(cfg: dict, w: dict, wstate: dict, now: str, fetch=fetch_cheapest,
-                sleep=time.sleep, errors: list | None = None) -> tuple[list[str], list[Trip]]:
-    """Pesquisa uma vigilância. Devolve as mensagens a enviar e as viagens
-    (a mais barata de cada par de datas, ordenadas por preço)."""
+                sleep=time.sleep, errors: list | None = None) -> tuple[list[tuple[str, list[dict]]], list[Trip]]:
+    """Pesquisa uma vigilância. Devolve as mensagens a enviar (texto, cartões) e
+    as viagens (a mais barata de cada par de datas, ordenadas por preço)."""
     wc = watch_cfg(cfg, w)
     legs, _ = search_all(wc, fetch, sleep, errors)
     trips = build_trips(legs, wc)
@@ -1140,12 +1212,12 @@ def check_watch(cfg: dict, w: dict, wstate: dict, now: str, fetch=fetch_cheapest
     last = wstate.get("last_alerted")
     if under and (last is None or best.total <= last - min_drop):
         who = f"<@{w['user']}> " if w.get("user") else ""
-        msgs.append(f"🔔 {who}**Vigilância #{w['id']}** ({w['label']}): abaixo de {w['max']} €/pessoa!\n\n"
-                    + "\n\n".join(format_alert(t, wc) for t in under[:3]))
+        msgs.append((f"🔔 {who}**Vigilância #{w['id']}** ({w['label']}): abaixo de {w['max']} €/pessoa!",
+                     [trip_embed(t, wc, color=GREEN) for t in under[:3]]))
         wstate["last_alerted"] = best.total
     signal = trend_signal(wstate.setdefault("trend", {}), best.total, now, min_drop, f"Vigilância #{w['id']}")
     if signal:
-        msgs.append(signal + "\n\n" + format_alert(best, wc))
+        msgs.append((signal, [trip_embed(best, wc, color=ORANGE)]))
     wstate["last_seen"] = best.total
     wstate["best_seen"] = min(best.total, wstate.get("best_seen", best.total))
     wstate["updated"] = now
@@ -1156,13 +1228,22 @@ def limit_text(w: dict) -> str:
     return f" · limite {w['max']} €" if w.get("max") else ""
 
 
-def watch_block(cfg: dict, w: dict, trips: list[Trip]) -> str:
-    """Uma vigilância no resumo: título e o top N das viagens."""
+def watch_block(cfg: dict, w: dict, trips: list[Trip]) -> tuple[str, list[dict]]:
+    """Uma vigilância no resumo: título e o top N das viagens (a verde as que
+    estão abaixo do limite)."""
     head = f"🧳 **#{w['id']} {w['label']}**{limit_text(w)}"
     if not trips:
-        return f"{head}\nPara já não encontrei voos para essas datas."
+        return f"{head}\nPara já não encontrei voos para essas datas.", []
     wc = watch_cfg(cfg, w)
-    return f"{head}\n\n" + "\n\n".join(format_alert(t, wc) for t in trips[: cfg["alerts"]["summary_top_n"]])
+    return head, [trip_embed(t, wc, rank=i, color=GREEN if w.get("max") and t.total <= w["max"] else BLUE)
+                  for i, t in enumerate(trips[: cfg["alerts"]["summary_top_n"]], 1)]
+
+
+def send_summary(title: str, blocks: list[tuple[str, list[dict]]], dry_run: bool = False) -> None:
+    """Resumo: uma mensagem por vigilância (título + cartões); o título geral
+    (com a menção) vai só na primeira."""
+    for i, (head, embeds) in enumerate(blocks):
+        send_discord(f"{title}\n\n{head}" if i == 0 else head, dry_run, embeds=embeds)
 
 
 def run_watches(cfg: dict, dry_run: bool = False, summary: bool = False, fetch=fetch_cheapest,
@@ -1177,7 +1258,7 @@ def run_watches(cfg: dict, dry_run: bool = False, summary: bool = False, fetch=f
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     errors: list[str] = []
     found = False
-    blocks: dict[str | None, list[str]] = {}
+    blocks: dict[str | None, list[tuple[str, list[dict]]]] = {}
     for w in watches:
         print(f"Vigilância #{w['id']}: {w['label']}")
         wstate = state.setdefault(f"watch:{w['id']}", {})
@@ -1185,15 +1266,14 @@ def run_watches(cfg: dict, dry_run: bool = False, summary: bool = False, fetch=f
             wstate["last_alerted"] = w["alerted_at_creation"]   # já foi mostrado ao criar
         msgs, trips = check_watch(cfg, w, wstate, now, fetch, sleep, errors)
         found = found or bool(trips)
-        for m in msgs:
-            send_discord(m, dry_run)
+        for text, embeds in msgs:
+            send_discord(text, dry_run, embeds=embeds)
         blocks.setdefault(w.get("user"), []).append(watch_block(cfg, w, trips))
     health_check(state, found, errors, dry_run)
     if summary:
         for user, parts in blocks.items():
             who = f" <@{user}>" if user else ""
-            send_discord(f"📊 **Resumo diário**{who} – viagens mais baratas agora (por pessoa)\n\n"
-                         + "\n\n".join(parts), dry_run)
+            send_summary(f"📊 **Resumo diário**{who} – viagens mais baratas agora (por pessoa)", parts, dry_run)
     if not dry_run:
         save_state(state, state_path)
     return 0
@@ -1212,7 +1292,7 @@ def resumo(cfg: dict, user: str | None, dry_run: bool = False, fetch=fetch_cheap
         wc["search"]["workers"] = cfg["search"].get("explore_workers", 6)
         legs, _ = search_all(wc, fetch, sleep)
         parts.append(watch_block(cfg, w, build_trips(legs, wc)))
-    send_discord("📊 **Resumo** – viagens mais baratas agora (por pessoa)\n\n" + "\n\n".join(parts), dry_run)
+    send_summary("📊 **Resumo** – viagens mais baratas agora (por pessoa)", parts, dry_run)
     return 0
 
 
@@ -1335,11 +1415,13 @@ def handle_pedido(cfg: dict, req: dict, dry_run: bool = False, fetch=fetch_cheap
                 if limit:
                     state_txt = ", ✅ já está abaixo do limite!" if best.total <= limit else \
                         ", ainda acima do limite."
-                body += f"\n\nAgora o melhor está a **{best.total:.0f} €/pessoa**{state_txt}\n\n"
-                body += format_alert(best, watch_cfg(cfg, w))
+                body += f"\n\nAgora o melhor está a **{best.total:.0f} €/pessoa**{state_txt}"
+                color = GREEN if limit and best.total <= limit else BLUE
+                embeds = [trip_embed(best, watch_cfg(cfg, w), color=color)]
             else:
                 body += "\n\nPara já não encontrei voos para essas datas."
-            send_discord(body, dry_run)
+                embeds = []
+            send_discord(body, dry_run, embeds=embeds)
             return 0
 
         raise ValueError(f"Ação desconhecida: {acao}")
