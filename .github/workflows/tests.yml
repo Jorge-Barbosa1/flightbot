@@ -1,0 +1,20 @@
+# Corre os testes em cada push para a master e em cada pull request.
+# (A VM também os corre antes de atualizar o bot: ver deploy/autodeploy.sh.)
+name: testes
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q

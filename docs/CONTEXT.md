@@ -1,56 +1,65 @@
 # Contexto e notas
 
-Notas escritas a 19 out 2026 a partir da conversa inicial, para retomar o trabalho sem perder o fio.
+Notas para retomar o trabalho sem perder o fio. Começaram a 19 out 2026; revistas a 21 dez 2026.
 
 ## Objetivo
 
-Jorge e a namorada querem ir aos Países Baixos no **Koningsdag** (o "dia nacional" de que se fala é
-o Dia do Rei, **27 de abril**; em 2027 cai a uma **terça-feira**). Querem um bot que mande para o
-Discord preços muito bons de voos a partir do **Porto (OPO)**. Não há chave de API do Claude (nem é
-preciso): o bot é só um script com um limite de preço.
+Jorge e a namorada querem ir aos Países Baixos no **Koningsdag** (o Dia do Rei, **27 de abril**; em
+2027 cai a uma **terça-feira**). O bot nasceu para isso: avisar no Discord quando os voos a partir do
+**Porto (OPO)** ficam baratos. Hoje é um bot para o grupo todo: qualquer pessoa pesquisa voos
+(`/flight`, `/explorar`) e vigia as suas viagens (`/vigiar`). O Koningsdag é a vigilância #2.
 
-## Decisões tomadas
+## Como está montado (dez 2026)
 
-- **Sem IA**: um script + webhook do Discord chega. Mais simples e grátis.
-- **Fornecedor de preços**: `fast-flights` (Python, faz scraping do Google Flights, sem chave).
-  Está isolado na função `fetch_cheapest()`, trocar é fácil.
-- **Preço por pessoa**: a pesquisa é feita para 1 adulto e o total para 2 é só multiplicado nas
-  mensagens. Simplifica e evita dúvidas sobre se o Google mostra preço por pessoa ou total.
-- **Vários aeroportos**: AMS, EIN (Eindhoven) e RTM (Roterdão). Costumam ter low-cost mais baratas
-  e há comboio para Amesterdão.
-- **Janela de datas**: ida 24 a 26 abril, volta 28 a 30 abril, 2 a 6 noites. A noite de 26 para 27
-  (Koningsnacht) também tem festa.
-- **Anti-spam**: só alerta se estiver abaixo do limite e for novo ou tiver baixado >= 5 EUR.
-- **Estado em ficheiros** no próprio repo (`data/`), sem base de dados.
+- **Bot na VM** (`src/bot.py`, serviço `systemd --user` na conta `jbarbosa`, em `~/flightbot`).
+  Liga-se ao Discord pelo gateway, por isso a VM não precisa de porta aberta. Faz ele próprio os
+  agendamentos (hora de Lisboa): verificação 13h30 e 19h30, resumo de cada pessoa 8h30, cópia de
+  segurança de `data/` às 4h.
+- **Cada pedido corre o `src/flightwatch.py` num processo à parte.** Por isso uma alteração às
+  pesquisas ou às mensagens entra no pedido seguinte, sem reiniciar o bot.
+- **Mensagens em cartões (embeds) do Discord**: uma viagem por cartão, com ida e volta lado a lado.
+  As menções (`<@id>`) vão sempre no texto da mensagem, porque dentro de um cartão não notificam.
+- **Deploy automático**: um timer (`flightbot-deploy.timer`) corre o `deploy/autodeploy.sh` de 2 em
+  2 minutos. Se houver commits novos na `master`, corre os testes numa cópia à parte e, só se
+  passarem, faz pull (e reinicia o bot se mudou `bot.py`, `commands.py`, `requirements.txt` ou os
+  ficheiros do systemd). Avisa no canal quando atualiza e quando falha (uma vez por commit). O
+  GitHub não chega à VM (rede privada), por isso é a VM que vai buscar.
+- **Testes também no GitHub Actions** (`.github/workflows/tests.yml`) em cada push e PR.
+- **Dados só na VM** (`data/watches.json`, `data/state.json`, no `.gitignore`). Cópia diária para o
+  Discord como `.zip` (`--backup`), para o canal de `DISCORD_BACKUP_WEBHOOK_URL` se existir. Não vai
+  para o repo porque o repo é **público** e as vigilâncias têm IDs do Discord e datas de viagem.
 
-## Por confirmar (não consegui verificar, pesquisa web indisponível na altura)
+## História (o que já se tentou)
 
-- [ ] **O `fast-flights` funciona mesmo?** O código foi escrito contra a API v3.1.0 e a lógica está
-      testada com dados simulados, mas **nunca fez uma pesquisa real**. Primeiro teste: `--dry-run`.
-- [ ] **Quem voa OPO → AMS / EIN / RTM** e com que frequência (e em que dias). Ver no Google Flights.
-- [ ] **O Google bloqueia os IPs do GitHub Actions?** Se sim, correr em casa.
-- [ ] **Amadeus Self-Service**: lembro-me de ter sido anunciado o fim do portal; confirmar se ainda
-      aceita registos antes de o considerar.
-- [ ] **Cidade do Koningsdag 2027**: o rei visita uma cidade diferente cada ano. A festa é no país
-      todo, mas convém saber para onde.
-- [ ] **Preço do Google com 2 adultos** vs 1 adulto x 2: se houver diferença, ajustar.
+1. **out 2026**: script + webhook, corrido pelo GitHub Actions; o estado era commitado no repo
+   (os commits "data: atualizar preços"). O cron do GitHub atrasava 3 a 6 horas.
+2. **out 2026**: comandos do Discord por um Cloudflare Worker, que disparava o Actions; agendamentos
+   passaram para o Cloudflare Cron.
+3. **dez 2026**: tudo numa VM (bot + agendamentos), sem Worker nem Actions. Cada pessoa com as suas
+   vigilâncias.
+
+## Decisões
+
+- **Sem IA e sem APIs pagas**: um script chega. Tudo grátis.
+- **Preços**: `fast-flights` (scraping do Google Flights, sem chave), com duas correções nossas
+  (página de consentimento da UE e lista de "melhores voos"). Isolado em `fetch_cheapest()`.
+  Confirmado: funciona, e da VM o Google não bloqueia.
+- **Preço por pessoa, pesquisado já para o nº de pessoas** (por defeito 2): se só houver 1 lugar
+  àquele preço, vê-se.
+- **Ida e volta pesquisadas em separado** (e também como ida e volta na mesma companhia): permite
+  misturar companhias e aeroportos, somando o comboio até ao destino final.
+- **Anti-spam**: só alerta abaixo do limite e se for novo ou tiver baixado ≥ 5 €.
 
 ## Plano B para os preços (se o scraping falhar)
 
-1. **SerpApi** (engine `google_flights`): plano grátis com ~100 pesquisas/mês. Cada pesquisa é
-   ida+volta, por isso 40 combinações x 3 corridas/dia gasta isso em horas. Teria de baixar
-   `max_queries_per_run` ou pesquisar menos vezes.
+1. **SerpApi** (engine `google_flights`): grátis até ~100 pesquisas/mês, pouco para isto.
 2. **Travelpayouts / Aviasales API**: grátis, preços em cache (menos exatos).
-3. **Alertas nativos do Google Flights** (email, sem código): seguir Porto → Amesterdão com datas
-   flexíveis. Útil como segunda rede de segurança em paralelo ao bot.
+3. **Alertas nativos do Google Flights** (email, sem código), como segunda rede de segurança.
 
 ## Ideias para depois
 
-- [ ] Gráfico do histórico (`data/history.csv`) por rota.
-- [ ] Alerta quando o preço **sobe** muito (sinal para comprar já).
-- [ ] Adicionar **alojamento** ao radar (é provavelmente o mais caro e o que esgota primeiro).
-- [ ] Modo "datas flexíveis": procurar o dia de ida mais barato dentro da janela.
-- [ ] Mensagens com embeds do Discord em vez de texto simples.
+- [ ] Alojamento no radar com preços (hoje só há links para o Booking e o Airbnb).
+- [ ] Modo "datas flexíveis": o dia de ida mais barato dentro de uma janela grande.
 
 ## Checklist da viagem (para além dos voos)
 
@@ -58,7 +67,7 @@ preciso): o bot é só um script com um limite de preço.
       à volta (Haarlem, Utrecht, Roterdão, Haia) com comboio.
 - [ ] Documentos: cartão de cidadão/passaporte válidos (Países Baixos estão no espaço Schengen).
 - [ ] Bagagem: nas low-cost o preço base quase só inclui um item pequeno. Comparar preços com a mesma
-      bagagem (config `carry_on_bags` / `checked_bags`).
+      bagagem (opção `bagagem:com mala de cabine`).
 - [ ] Transporte local: comboio (NS) a partir dos aeroportos; no dia do Koningsdag há muita gente e
       os transportes enchem.
 - [ ] Orçamento: voos, alojamento, comida, transportes. Em Amesterdão no Koningsdag tudo está mais caro.
@@ -67,6 +76,9 @@ preciso): o bot é só um script com um limite de preço.
 
 ## Segurança
 
-- O repo é **privado**. O URL do webhook do Discord fica **só** em `.env` (local) e nos *Secrets*
-  do GitHub. Nunca em código, nem em `config.yaml`. Quem tiver o URL pode escrever no teu canal.
-- Este projeto é pessoal: criar na conta pessoal do Jorge, **não** na organização FitnessUP.
+- O repo é **público**. Os segredos (token do bot, URLs dos webhooks) ficam **só** no `.env` da VM
+  (`chmod 600`). Nunca em código, nem em `config.yaml`, nem em commits. Quem tiver o URL de um webhook
+  pode escrever no canal; quem tiver o token controla o bot. Se algum vazar: *Reset Token* no
+  Developer Portal / apagar e recriar o webhook.
+- Os dados das pessoas (`data/`) não vão para o repo (ver acima).
+- Este projeto é pessoal: fica na conta pessoal do Jorge, **não** na organização FitnessUP.

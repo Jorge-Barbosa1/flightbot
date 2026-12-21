@@ -12,6 +12,7 @@ dessa viagem, com aviso quando o preço baixar.
 ![Discord](https://img.shields.io/badge/Discord-slash%20commands-5865F2?logo=discord&logoColor=white)
 ![Ubuntu](https://img.shields.io/badge/Ubuntu-VM-E95420?logo=ubuntu&logoColor=white)
 ![Custo](https://img.shields.io/badge/custo-0%20€-2ea44f)
+[![Testes](https://github.com/Jorge-Barbosa1/flightbot/actions/workflows/tests.yml/badge.svg)](https://github.com/Jorge-Barbosa1/flightbot/actions/workflows/tests.yml)
 
 </div>
 
@@ -35,6 +36,8 @@ dessa viagem, com aviso quando o preço baixar.
 | 🚆 **Aeroportos vizinhos** | Soma o comboio até ao destino final (ex. voar para Weeze e apanhar o comboio para Amesterdão) |
 | 🚉 **Partir de Lisboa** | Testa também Lisboa (ou Vigo/Santiago), com o comboio desde o Porto e o tempo para lá chegar |
 | 🏨 **Alojamento** | Cada resultado traz links para o Booking e o Airbnb já com a cidade e as datas |
+| 🚀 **Deploy automático** | Um push para a `master` chega ao bot em ~2 minutos, só se os testes passarem |
+| 💾 **Cópia de segurança** | Todos os dias às 4h as vigilâncias e o histórico vão para o Discord num `.zip` |
 | ⚠️ **Avisa se avariar** | Se o Google bloquear ou a página mudar, avisa no Discord (e outra vez quando voltar ao normal) |
 | 🇳🇱 **Koningsdag 2027** | A viagem que deu origem a isto (agora a vigilância #2, com Lisboa e o comboio até Amesterdão) |
 
@@ -77,13 +80,26 @@ Tudo grátis: sem APIs pagas e sem IA, a correr numa VM.
 
 ### Como é uma resposta
 
-> 🔎 **Pedido: OPO ⇄ Holanda (AMS, EIN, RTM), 23 abr → 1 mai, top 3, ida a partir das 17h**
->
-> ✈️ **23 abr → 1 mai** · 8 noites · **240 EUR/pessoa** (≈ 480 EUR para 2)
-> **Ida e volta** sex 23 abr → sáb 1 mai: OPO ⇄ AMS · 240 EUR · Air Europa · 1 escala(s) · sai 20:10 na ida · ver no Google Flights
-> 🏨 Alojamento em Amsterdam: Booking · Airbnb
->
-> `[👀 1. sex 23 abr → sáb 1 mai]` ← botão: abre uma janela a pedir o preço máximo e cria a vigilância
+Uma viagem por cartão, com a ida e a volta lado a lado:
+
+```text
+🔎 Pedido: OPO ⇄ Holanda (AMS, EIN, RTM), 23 abr → 1 mai, top 3 (por pessoa)
+┃ ✈️ 1. 222 €/pessoa · sex 23 abr → sáb 1 mai
+┃ 8 noites · ≈ 444 € para 2
+┃ 🛫 Ida · sex 23 abr          🛬 Volta · sáb 1 mai
+┃ OPO → AMS · 97 €             DUS → OPO · 125 €
+┃ Air Europa · 1 escala        Eurowings · direto
+┃ 🕒 20:10                     🕒 15:40 → 17:25
+┃ Google Flights               🚆 +35 € comboio/autocarro
+┃                              Google Flights
+┃ 🏨 Alojamento em Amsterdam
+┃ Booking · Airbnb
+┃ 🚆 Düsseldorf (DUS): ~2h30, ICE direto do aeroporto
+[👀 1. sex 23 abr → sáb 1 mai]   ← botão: pede o preço máximo e cria a vigilância
+```
+
+A barra do cartão é verde na melhor opção e quando está abaixo do teu limite, laranja quando o preço
+está a subir.
 
 ## Como funciona
 
@@ -93,6 +109,7 @@ flowchart LR
     T["⏰ 8h30 resumo<br/>13h30 e 19h30 verificação"] --> B
     B -->|um processo por pedido| P["⚙️ src/flightwatch.py"]
     P -->|scraping| F["🔎 Google Flights"]
+    G["🐙 push na master"] -.->|"VM puxa de 2 em 2 min<br/>(se os testes passarem)"| B
     P -->|resposta / alertas / resumos| D["📣 Discord"]
     P --> R[("🗂️ data/<br/>vigilâncias, estado")]
 ```
@@ -105,7 +122,11 @@ flowchart LR
 - **O bot liga-se ao Discord pelo gateway** (como um cliente normal), por isso a VM não precisa de
   porta aberta nem de IP público. Os agendamentos são feitos pelo próprio bot, à hora de Lisboa.
 - **Cada pessoa tem as suas viagens** em `data/watches.json`. O estado (último preço, histórico
-  para o gráfico) fica em `data/state.json`. Os dois só existem na VM (estão no `.gitignore`).
+  para o gráfico) fica em `data/state.json`. Os dois só existem na VM (estão no `.gitignore`); todos
+  os dias às 4h vai uma cópia para o Discord.
+- **Deploy automático:** a VM vê de 2 em 2 minutos se há commits novos na `master`
+  (`deploy/autodeploy.sh`). Corre os testes numa cópia à parte e só atualiza se passarem; reinicia o
+  bot só quando é preciso. Avisa no canal quando atualiza e quando não consegue.
 
 ## Instalação
 
@@ -113,9 +134,9 @@ flowchart LR
 <summary><b>1. Correr localmente</b></summary>
 
 ```bash
-python -m venv .venv
+uv venv --python 3.12 .venv         # precisa de Python 3.10+ (o fast-flights não corre no 3.9)
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+uv pip install -r requirements.txt
 cp .env.example .env                 # cola o URL do webhook do Discord
 python src/flightwatch.py --test-discord
 python src/flightwatch.py --dry-run  # pesquisa as vigilâncias e imprime, sem enviar nada
@@ -133,10 +154,15 @@ python src/flightwatch.py --dry-run --destino Roma --quando "fins de semana de n
    ```bash
    git clone git@github.com:Jorge-Barbosa1/flightbot.git ~/flightbot && cd ~/flightbot
    cp .env.example .env && nano .env    # DISCORD_BOT_TOKEN, DISCORD_WEBHOOK_URL, ALLOWED_USERS
-   ./deploy/install.sh                  # uv + dependências + serviço systemd (sem sudo)
+   ./deploy/install.sh                  # uv + dependências + bot + deploy automático (sem sudo)
    ```
-3. Para atualizar: `git pull && ./deploy/install.sh`. Logs: `journalctl --user -u flightbot -f`.
-4. Adicionar o bot a um servidor:
+3. Para atualizar: basta fazer push para a `master` (a VM puxa sozinha). Logs:
+   `journalctl --user -u flightbot -f` (bot) e `journalctl --user -u flightbot-deploy` (deploy).
+   Se um deploy falhar, o aviso diz porquê; depois de resolver, um novo push (ou apagar
+   `data/.deploy_failed`) faz tentar outra vez.
+4. **Recuperar os dados** (se a VM morrer): descarregar o último `flightbot-data-AAAA-MM-DD.zip` do
+   Discord e descompactar para `~/flightbot/data/`.
+5. Adicionar o bot a um servidor:
    `https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot+applications.commands`
 </details>
 
@@ -161,7 +187,8 @@ src/bot.py                   bot do Discord: comandos, botões e agendamentos
 src/commands.py              lista dos comandos (registados pelo bot ao arrancar)
 src/flightwatch.py           pesquisa, combinações, alertas, vigilâncias, resumos
 config.yaml                  definições gerais
-deploy/                      serviço systemd e script de instalação na VM
+deploy/                      serviços systemd, instalação e deploy automático na VM
+.github/workflows/tests.yml  testes em cada push e pull request
 data/                        vigilâncias e estado (só na VM, gerados pelo bot)
 tests/                       testes sem rede (pytest)
 docs/CONTEXT.md              notas e decisões do projeto

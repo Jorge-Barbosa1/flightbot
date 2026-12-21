@@ -7,11 +7,13 @@ corre o flightwatch.py num processo à parte para cada pedido. A resposta com os
 voos é enviada pelo próprio flightwatch.py (follow-up da interação).
 
 Também faz os agendamentos (hora de Lisboa): verificação das vigilâncias às
-13h30 e 19h30 e o resumo diário de cada pessoa às 8h30.
+13h30 e 19h30, o resumo diário de cada pessoa às 8h30 e a cópia de segurança
+de data/ às 4h.
 
 Variáveis (.env na raiz do repo):
   DISCORD_BOT_TOKEN    token do bot (Developer Portal -> Bot -> Reset Token)
   DISCORD_WEBHOOK_URL  canal dos alertas e dos resumos diários
+  DISCORD_BACKUP_WEBHOOK_URL (opcional) canal da cópia de segurança diária (senão vai para o de cima)
   ALLOWED_USERS        (opcional) IDs do Discord autorizados, separados por vírgulas
 """
 from __future__ import annotations
@@ -38,6 +40,7 @@ API = "https://discord.com/api/v10"
 LISBON = ZoneInfo("Europe/Lisbon")
 SUMMARY_AT = time(8, 30, tzinfo=LISBON)
 CHECKS_AT = [time(13, 30, tzinfo=LISBON), time(19, 30, tzinfo=LISBON)]
+BACKUP_AT = time(4, 0, tzinfo=LISBON)
 NAMES = {c["name"] for c in COMMANDS}
 WRITERS = {"vigiar", "parar"}     # mexem em data/: vão um de cada vez, como as agendadas
 
@@ -111,6 +114,7 @@ class FlightBot(discord.Client):
         print("comandos registados:", ", ".join(f"/{c['name']}" for c in COMMANDS), flush=True)
         self.daily_summary.start()
         self.checks.start()
+        self.backup.start()
 
     async def close(self) -> None:
         if self.web:
@@ -195,6 +199,10 @@ class FlightBot(discord.Client):
     @tasks.loop(time=CHECKS_AT)
     async def checks(self) -> None:
         await self.scheduled()
+
+    @tasks.loop(time=BACKUP_AT)
+    async def backup(self) -> None:
+        await self.scheduled("--backup")
 
 
 def main() -> None:

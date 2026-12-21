@@ -16,6 +16,7 @@ Uso:
     python src/flightwatch.py --dry-run      # não envia nada ao Discord, só imprime
     python src/flightwatch.py --summary      # + resumo diário de cada pessoa
     python src/flightwatch.py --test-discord # envia uma mensagem de teste ao webhook
+    python src/flightwatch.py --backup       # cópia de segurança de data/ para o Discord
 
 Pedido à medida (manda os N melhores para essas datas, sem mexer nos alertas):
     python src/flightwatch.py --ida 23/04 --volta 01/05 --top 3 --hora 17
@@ -30,12 +31,14 @@ Outros comandos do Discord: /explorar (para onde é mais barato?) e /historico
 from __future__ import annotations
 
 import argparse
+import io
 import itertools
 import json
 import os
 import re
 import sys
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -952,15 +955,38 @@ def send_discord(text: str, dry_run: bool = False, components: list | None = Non
         time.sleep(0.5)
 
 
-def send_discord_file(text: str, data: bytes, filename: str, dry_run: bool = False) -> None:
+def send_discord_file(text: str, data: bytes, filename: str, dry_run: bool = False,
+                      mime: str = "image/png", url: str | None = None) -> None:
     if dry_run:
         out = ROOT / filename
         out.write_bytes(data)
-        print(f"[dry-run] Discord:\n{text}\n[dry-run] imagem guardada em {out}")
+        print(f"[dry-run] Discord:\n{text}\n[dry-run] ficheiro guardado em {out}")
         return
-    r = requests.post(discord_url(), data={"payload_json": json.dumps({"content": text})},
-                      files={"files[0]": (filename, data, "image/png")}, timeout=30)
+    r = requests.post(url or discord_url(), data={"payload_json": json.dumps({"content": text})},
+                      files={"files[0]": (filename, data, mime)}, timeout=30)
     r.raise_for_status()
+
+
+def backup(dry_run: bool = False, watches_path: Path = WATCHES_PATH, state_path: Path = STATE_PATH,
+           today: date | None = None) -> int:
+    """Cópia de segurança diária: as vigilâncias e o estado (histórico de preços)
+    num .zip enviado para o Discord, para não se perderem se a VM morrer.
+    Vai para DISCORD_BACKUP_WEBHOOK_URL se existir (outro canal), senão para o canal normal."""
+    files = [p for p in (watches_path, state_path) if p.exists()]
+    if not files:
+        print("nada para copiar")
+        return 0
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in files:
+            z.write(p, p.name)
+    day = (today or date.today()).isoformat()
+    n = len(load_watches(watches_path))
+    text = (f"💾 Cópia de segurança de {fmt_day(day)} ({n} vigilância{'s' if n != 1 else ''} e histórico). "
+            "Para recuperar: descompactar para `~/flightbot/data/` na VM.")
+    send_discord_file(text, buf.getvalue(), f"flightbot-data-{day}.zip", dry_run, "application/zip",
+                      os.environ.get("DISCORD_BACKUP_WEBHOOK_URL"))
+    return 0
 
 
 def watch_button(label: str, trip: Trip, cfg: dict, destino: str | None = None) -> dict | None:
@@ -1314,14 +1340,21 @@ def handle_pedido(cfg: dict, req: dict, dry_run: bool = False, fetch=fetch_cheap
                 send_discord("📋 Não há vigilâncias ativas. Cria uma com `/vigiar`.", dry_run)
                 return 0
             state = load_state(state_path)
-            lines = []
+            fields = []
             for w in watches:
                 seen = state.get(f"watch:{w['id']}", {}).get("last_seen")
-                now_txt = f" · agora {seen:.0f} €" if seen is not None else ""
-                who = f" · <@{w['user']}>" if w.get("user") else ""
-                lines.append(f"**#{w['id']}** {w['label']}{limit_text(w)}{now_txt}{who}")
-            send_discord("📋 **Vigilâncias ativas**\n" + "\n".join(lines)
-                         + "\n\nPara parar uma: `/parar id:N`", dry_run)
+                info = [f"de <@{w['user']}>"] if w.get("user") else []   # num cartão a menção não notifica
+                if w.get("max"):
+                    info.append(f"limite **{w['max']} €**")
+                if seen is not None:
+                    ok = " ✅" if w.get("max") and seen <= w["max"] else ""
+                    info.append(f"agora **{seen:.0f} €**{ok}")
+                fields.append({"name": f"#{w['id']} {w['label']}"[:256],
+                               "value": " · ".join(info) or "ainda sem medições", "inline": False})
+            embeds = [{"title": "📋 Vigilâncias ativas", "color": BLUE, "fields": fields[i:i + 25],
+                       "footer": {"text": "Para parar uma: /parar id:N · gráfico: /historico id:N"}}
+                      for i in range(0, len(fields), 25)]
+            send_discord("", dry_run, embeds=embeds)
             return 0
 
         if acao == "parar":
@@ -1459,24 +1492,35 @@ def explore(cfg: dict, req: dict, num, dry_run: bool, fetch=fetch_cheapest,
     top = results[: num("top") or 10]
 
     when = request_title(rc, None, with_top=False).split(", ", 1)[1]
-    body = f"🌍 **Para onde é mais barato?** {when} (por pessoa, ida e volta)\n\n"
-    if not top:
-        body += "Não encontrei nada" + (f" abaixo de {limit} €." if limit else " para essas datas.")
-    lines = []
+    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+
+    def stops(leg: Leg) -> str:
+        return "direto" if leg.stops == 0 else f"{leg.stops} escala" + ("s" if leg.stops > 1 else "")
+
+    fields = []
     for i, (city, _, trip, sub) in enumerate(top, 1):
         out, ret = trip.out, trip.ret
-        lines.append(
-            f"**{i}. {city}** · **{trip.total:.0f} €** · {fmt_day(out.day)} → {fmt_day(trip.ret_day)}"
-            + (f" · 🎉 {rc['dates']['labels'][trip.key]}" if rc["dates"].get("labels") else "") + "\n"
-            f"   ida {out.to} {out.airlines} ({'direto' if out.stops == 0 else f'{out.stops} escala(s)'}, "
-            f"sai {out.depart}) · volta {ret.frm} {ret.airlines} · "
-            f"[ida](<{out.google_flights_url()}>) · [volta](<{ret.google_flights_url()}>)")
-    body += "\n".join(lines)
-    if top:
-        body += "\n\n👀 Carrega num botão para vigiar um destino."
+        label = (rc["dates"].get("labels") or {}).get(trip.key)
+        fields.append({
+            "name": f"{medals.get(i, f'{i}.')} {city} · {money(trip.total)}"[:256],
+            "value": (f"{fmt_day(out.day)} → {fmt_day(trip.ret_day)}" + (f" · 🎉 {label}" if label else "")
+                      + f"\n🛫 {out.frm} → {out.to} · {out.airlines} · {stops(out)}"
+                      + (f" · {out.depart}" if out.depart else "")
+                      + f"\n🛬 {ret.frm} → {ret.to} · {ret.airlines} · {stops(ret)}"
+                      + f"\n[Google Flights ida]({out.google_flights_url()}) · "
+                        f"[volta]({ret.google_flights_url()})")[:1024],
+            "inline": False})
+    # até 10 destinos por cartão (o Discord limita o tamanho de cada mensagem)
+    embeds = [{"color": BLUE, "fields": fields[i:i + 10]} for i in range(0, len(fields), 10)] or [{"color": BLUE}]
+    embeds[0].update(title="🌍 Para onde é mais barato?", description=f"{when}\npor pessoa, ida e volta")
+    if not top:
+        embeds[0]["description"] += "\n\nNão encontrei nada" + (f" abaixo de {limit} €." if limit
+                                                                 else " para essas datas.")
+    else:
+        embeds[-1]["footer"] = {"text": "👀 Carrega num botão para vigiar um destino"}
     rows = button_rows([watch_button(f"👀 {city}", trip, sub, ",".join(cs))
                         for city, cs, trip, sub in top[:5]])
-    send_discord(body, dry_run, rows)
+    send_discord("", dry_run, rows, embeds=embeds)
     return 0
 
 
@@ -1497,6 +1541,7 @@ def main() -> int:
     p.add_argument("--dry-run", action="store_true", help="não envia nada nem grava estado")
     p.add_argument("--summary", action="store_true", help="envia o top N em vez de alertas")
     p.add_argument("--test-discord", action="store_true", help="envia mensagem de teste")
+    p.add_argument("--backup", action="store_true", help="envia a cópia de segurança de data/ ao Discord")
     p.add_argument("--config", default=str(CONFIG_PATH))
     p.add_argument("--ida", help="pedido à medida: dia ou intervalo de ida, ex. '23/04' ou '23/04 a 24/04'")
     p.add_argument("--volta", help="pedido à medida: dia ou intervalo de volta")
@@ -1513,6 +1558,8 @@ def main() -> int:
     if args.test_discord:
         send_discord("✅ FlightBot: ligação ao Discord a funcionar.")
         return 0
+    if args.backup:
+        return backup(dry_run=args.dry_run)
     cfg = load_config(Path(args.config))
 
     if args.pedido_json:

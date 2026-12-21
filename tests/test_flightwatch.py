@@ -554,14 +554,16 @@ def test_watch_button(cfg):
 # ---------------------------------------------------------------- /explorar
 def test_explore_ranks_cities(cfg, tmp_path, monkeypatch):
     calls = []
-    monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, rows=None: calls.append((text, rows)))
+    monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, rows=None, embeds=None:
+                        calls.append(("\n".join(fw.embed_text(e) for e in embeds), rows)))
     cfg["explore"] = {"Roma": ["FCO", "CIA"], "Madrid": ["MAD"], "Praga": ["PRG"]}
     prices = {("OPO", "FCO"): 60, ("CIA", "OPO"): 30, ("OPO", "MAD"): 40, ("MAD", "OPO"): 40,
               ("OPO", "CIA"): 90, ("FCO", "OPO"): 80}
     fw.handle_pedido(cfg, {"acao": "explorar", "quando": "este fim de semana", "top": 5},
                      fetch=fake_fetch(prices), sleep=lambda s: None, today=TODAY, **watch_paths(tmp_path))
     text, rows = calls[-1]
-    assert text.index("**1. Madrid** · **80 €**") < text.index("**2. Roma** · **90 €**")
+    assert text.index("🥇 Madrid · 80 €") < text.index("🥈 Roma · 90 €")
+    assert "🛫 OPO → FCO" in text and "🛬 CIA → OPO" in text                # mistura aeroportos
     assert "Praga" not in text                                           # sem voos
     assert [b["label"] for b in rows[0]["components"]] == ["👀 Madrid", "👀 Roma"]
     assert rows[0]["components"][1]["custom_id"].startswith("v|FCO,CIA|2026-10-23|2026-10-25|17|")
@@ -713,3 +715,47 @@ def test_send_discord_text_then_embeds_and_buttons(monkeypatch):
     assert len(posts) == 2
     assert posts[0]["content"] == "olá <@42>" and len(posts[0]["embeds"]) == 10   # menção no texto
     assert "content" not in posts[1] and len(posts[1]["embeds"]) == 2 and posts[1]["components"] == rows
+
+
+def test_explore_splits_many_cities_into_cards(cfg, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, rows=None, embeds=None: calls.append(embeds))
+    codes = ["MAD", "BCN", "SVQ", "PMI", "STN", "ORY", "FCO", "BGY", "VCE", "NAP", "AMS", "CRL"]
+    cfg["explore"] = {c: [c] for c in codes}
+    prices = {k: 50 for c in codes for k in (("OPO", c), (c, "OPO"))}
+    fw.handle_pedido(cfg, {"acao": "explorar", "quando": "este fim de semana", "top": 25},
+                     fetch=fake_fetch(prices), sleep=lambda s: None, today=TODAY, **watch_paths(tmp_path))
+    embeds = calls[-1]
+    assert [len(e["fields"]) for e in embeds] == [10, 2]
+    assert "title" in embeds[0] and "footer" in embeds[-1]
+
+
+def test_vigilancias_card_does_not_ping(cfg, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, rows=None, embeds=None:
+                        calls.append((text, embeds)))
+    paths = watch_paths(tmp_path)
+    add_watch(cfg, paths, user="42", maximo=100)
+    fw.handle_pedido(cfg, {"acao": "vigilancias"}, today=TODAY, **paths)
+    text, (embed,) = calls[-1]
+    assert text == "" and embed["fields"][0]["name"].startswith("#1 OPO ⇄ MAD")
+    assert "<@42>" in embed["fields"][0]["value"] and "limite **100 €**" in embed["fields"][0]["value"]
+
+
+# ---------------------------------------------------------------- cópia de segurança
+def test_backup_zips_data(tmp_path, monkeypatch):
+    import io
+    import zipfile
+    sent = []
+    monkeypatch.setattr(fw, "send_discord_file", lambda text, data, name, dry=False, mime=None, url=None:
+                        sent.append((text, data, name, mime)))
+    paths = watch_paths(tmp_path)
+    assert fw.backup(**paths) == 0 and sent == []                         # sem dados: não envia nada
+    fw.save_watches([{"id": 1}, {"id": 2}], paths["watches_path"])
+    fw.save_state({"watch:1": {"last_seen": 99}}, paths["state_path"])
+    fw.backup(today=TODAY, **paths)
+    text, data, name, mime = sent[0]
+    assert name == f"flightbot-data-{TODAY.isoformat()}.zip" and mime == "application/zip"
+    assert "2 vigilâncias" in text
+    z = zipfile.ZipFile(io.BytesIO(data))
+    assert sorted(z.namelist()) == ["s.json", "w.json"] and b"99" in z.read("s.json")
