@@ -834,3 +834,62 @@ def test_card_with_stay_prices(cfg, monkeypatch):
     assert "Airbnb desde **[300 €](http://room/1)** (100 €/noite)" in text
     assert "bem avaliado: **[360 €](http://room/2)** ★ 4,83 (120)" in text
     assert "✈️ + 🏨 desde **280 €/pessoa**" in text                       # 130 + 300 / 2
+
+
+# ---------------------------------------------------------------- datas flexíveis
+def test_parse_nights_and_windows():
+    assert datas.parse_nights("4") == (4, 4) and datas.parse_nights("3-5") == (3, 5)
+    assert datas.parse_nights("3 a 5 noites") == (3, 5) and datas.parse_nights(None) == datas.FLEX_NIGHTS
+    with pytest.raises(ValueError):
+        datas.parse_nights("40")
+    assert datas.parse_window("entre 20/04 e 30/04", TODAY) == ("2027-04-20", "2027-04-30")
+    assert datas.parse_window("de 28/12 a 03/01", TODAY) == ("2026-12-28", "2027-01-03")   # passa o ano
+    assert datas.parse_window("fins de semana de novembro", TODAY) is None
+    assert datas.month_window("maio", TODAY) == ("2027-05-01", "2027-05-31")
+    assert datas.month_window("outubro", TODAY) == ("2026-10-20", "2026-10-31")             # a partir de hoje
+    assert datas.month_window("fins de semana de maio", TODAY) is None
+
+
+def test_flexible_request(cfg):
+    r = fw.apply_request(cfg, None, None, None, None, destino="MAD", quando="entre 20/04 e 30/04",
+                         noites="3-5", today=TODAY)
+    d = r["dates"]
+    assert d["flexible"] and d["outbound"] == ["2027-04-20", "2027-04-27"] and d["return"] == ["2027-04-23", "2027-04-30"]
+    pairs = fw.date_pairs(r)
+    assert all(3 <= (datas.date.fromisoformat(b) - datas.date.fromisoformat(a)).days <= 5 for a, b in pairs)
+    assert ("2027-04-20", "2027-04-25") in pairs and ("2027-04-27", "2027-04-30") in pairs
+    assert r["roundtrip_airports"] == [] and r["search"]["workers"] > 1          # muitas datas: só idas soltas
+    assert r["alerts"]["summary_top_n"] == 5
+    assert "datas flexíveis entre ter 20 abr e sex 30 abr, 3 a 5 noites" in fw.request_title(r, "MAD")
+    m = fw.apply_request(cfg, None, None, None, None, destino="MAD", quando="maio", noites="4", today=TODAY)
+    assert m["dates"]["outbound"] == ["2027-05-01", "2027-05-27"]
+    w = fw.apply_request(cfg, None, None, None, None, destino="MAD", quando="fins de semana de maio", today=TODAY)
+    assert "flexible" not in w["dates"]                                           # sem noites: fins de semana
+
+
+def test_flexible_limits(cfg):
+    with pytest.raises(ValueError, match="máximo é 45"):
+        fw.apply_request(cfg, None, None, None, None, destino="MAD", quando="entre 01/04 e 30/06", today=TODAY)
+    with pytest.raises(ValueError, match="não cabem"):
+        fw.apply_request(cfg, None, None, None, None, destino="MAD", quando="entre 20/04 e 22/04",
+                         noites="4", today=TODAY)
+    with pytest.raises(ValueError, match="pesquisas"):
+        fw.apply_request(cfg, None, None, None, None, destino="Itália", quando="entre 01/04 e 15/05",
+                         origem="todas", today=TODAY)
+
+
+def test_flexible_shows_best_day_to_leave(cfg, monkeypatch):
+    sent = []
+    monkeypatch.setattr(fw, "send_discord", capture(sent))
+
+    def fetch(frm, to, day, ret, cfg):                 # ida mais barata a 22, volta mais barata a 26
+        price = {"2027-04-22": 30, "2027-04-26": 20}.get(day, 80)
+        return leg(frm, to, day, price) if not ret else None
+
+    r = fw.apply_request(cfg, None, None, None, None, destino="MAD", quando="entre 20/04 e 30/04",
+                         noites="3-5", today=TODAY)
+    fw.run(r, "flex", fetch=fetch, sleep=lambda s: None)
+    text = sent[0]
+    first = text.index("✈️ 1.")
+    assert "50 €/pessoa · qui 22 abr → seg 26 abr" in text[first:first + 60]
+    assert text.count("· qui 22 abr →") == 1                                   # um cartão por dia de ida

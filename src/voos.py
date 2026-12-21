@@ -360,3 +360,15 @@ def search_all(cfg: dict, fetch=fetch_cheapest, sleep=time.sleep,
             print(f"  {leg.key}: {leg.price:.0f} {leg.currency} ({leg.airlines})")
     failures = sum(1 for r in results if r is None)
     return legs, bool(searches) and failures == len(searches)
+
+
+def best_per_departure(trips: list[Trip]) -> list[Trip]:
+    """Nas datas flexíveis: a melhor viagem de cada dia de ida (senão o top 5
+    eram 5 variações da mesma ida, só a mudar o dia da volta)."""
+    seen: set[str] = set()
+    out = []
+    for t in trips:
+        if t.out.day not in seen:
+            seen.add(t.out.day)
+            out.append(t)
+    return out

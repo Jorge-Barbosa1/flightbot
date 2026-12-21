@@ -195,3 +195,47 @@ def fmt_day(d: str, weekday: bool = True) -> str:
     x = date.fromisoformat(d)
     day = f"{x.day} {MONTHS_PT[x.month - 1]}"
     return f"{WEEKDAYS_PT[x.weekday()]} {day}" if weekday else day
+
+
+# datas flexíveis: "entre 20/04 e 30/04" ou um mês inteiro, com N noites
+FLEX_NIGHTS = (2, 7)      # por defeito, se não disserem quantas noites
+MAX_FLEX_DAYS = 45        # janela máxima (cada dia são 2 pesquisas por aeroporto)
+DATE_RE = r"\d{1,2}/\d{1,2}(?:/\d{2,4})?"
+
+
+def parse_nights(text: str | int | None) -> tuple[int, int]:
+    """'3' -> (3, 3); '3-5', '3 a 5', '3 a 5 noites' -> (3, 5)."""
+    if text in (None, ""):
+        return FLEX_NIGHTS
+    nums = [int(n) for n in re.findall(r"\d+", str(text))]
+    if not nums or len(nums) > 2:
+        raise ValueError("noites: escreve um número (ex. 4) ou um intervalo (ex. 3-5).")
+    lo, hi = min(nums), max(nums)
+    if not 1 <= lo <= hi <= 30:
+        raise ValueError("noites: entre 1 e 30.")
+    return lo, hi
+
+
+def parse_window(text: str, today: date | None = None) -> tuple[str, str] | None:
+    """'entre 20/04 e 30/04', 'de 20/04 a 30/04', '20/04-30/04' -> (início, fim).
+    None se o texto não tiver duas datas."""
+    found = re.findall(DATE_RE, text)
+    if len(found) != 2:
+        return None
+    a = parse_day(found[0], today)
+    b = parse_day(found[1], date.fromisoformat(a))          # o fim conta a partir do início
+    return a, b
+
+
+def month_window(text: str, today: date | None = None) -> tuple[str, str] | None:
+    """'maio', 'maio 2027' -> (1 de maio ou hoje, 31 de maio). None sem mês."""
+    today = today or date.today()
+    words = re.findall(r"[a-zà-ú]+|\d+", text.lower())
+    month = next((MONTH_WORDS[w] for w in words if w in MONTH_WORDS), None)
+    if not month or WEEKEND_WORDS & set(words) or HOLIDAY_WORDS & set(words):
+        return None
+    year = next((int(w) for w in words if w.isdigit() and int(w) > 2000),
+                today.year if month >= today.month else today.year + 1)
+    first = date(year, month, 1)
+    last = (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    return max(first, today).isoformat(), last.isoformat()

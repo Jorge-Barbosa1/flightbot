@@ -11,7 +11,9 @@ TRIP_OPTIONS = [
     {"type": STRING, "name": "volta",
      "description": "Dia da volta, ex. 25/10 ou 'cedo 25/10' (chegar a casa até às 15h)"},
     {"type": STRING, "name": "quando",
-     "description": "Em vez de ida/volta: 'fins de semana de novembro', 'próximos feriados', 'pontes de dezembro'"},
+     "description": "Em vez de ida/volta: 'fins de semana de novembro', 'pontes de dezembro', 'entre 20/04 e 30/04'"},
+    {"type": STRING, "name": "noites",
+     "description": "Datas flexíveis: quantas noites, ex. 4 ou 3-5 (com quando:'entre 20/04 e 30/04' ou 'maio')"},
     {"type": INTEGER, "name": "pessoas", "min_value": 1, "max_value": 9,
      "description": "Quantas pessoas (por defeito 2): confirma que há lugar para todos ao mesmo preço"},
     {"type": INTEGER, "name": "sair_depois", "min_value": 0, "max_value": 23,
@@ -48,7 +50,7 @@ COMMANDS = [
     {
         "name": "explorar",
         "description": "Para onde é mais barato? Testa ~25 destinos e mostra o ranking",
-        "options": [o for o in TRIP_OPTIONS if o["name"] != "origem"] + [
+        "options": [o for o in TRIP_OPTIONS if o["name"] not in ("origem", "noites")] + [
             {"type": INTEGER, "name": "max", "min_value": 1,
              "description": "Só destinos até este preço por pessoa (€)"},
             {"type": INTEGER, "name": "top", "min_value": 1, "max_value": 25,

@@ -23,6 +23,7 @@ Pedido à medida (manda os N melhores para essas datas, sem mexer nos alertas):
     python src/flightwatch.py --ida "23/04 a 24/04" --volta "30/04 a 01/05"
     python src/flightwatch.py --destino Madrid --ida "tarde 23/10" --volta "cedo 25/10"
     python src/flightwatch.py --destino Roma --quando "fins de semana de novembro" --bagagem cabine
+    python src/flightwatch.py --destino Roma --quando "entre 20/04 e 30/04" --noites 3-5   # flexível
     python src/flightwatch.py --pedido-json '{"acao": "flight", "destino": "MAD", ...}'  # vindo do Discord
 
 Outros comandos do Discord: /explorar (para onde é mais barato?) e /historico
@@ -38,20 +39,23 @@ import re
 import sys
 import time
 import zipfile
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import alojamento  # noqa: E402
-from datas import (EARLY_HOUR, EARLY_WORDS, LATE_HOUR, LATE_WORDS, daterange, fmt_day,  # noqa: E402
-                   is_holiday_text, parse_holidays, parse_span, parse_when, split_words)
+from datas import (EARLY_HOUR, EARLY_WORDS, LATE_HOUR, LATE_WORDS, MAX_FLEX_DAYS, daterange,  # noqa: E402
+                   fmt_day, is_holiday_text, month_window, parse_holidays, parse_nights, parse_span,
+                   parse_when, parse_window, split_words)
 from lugares import is_country, resolve_airports  # noqa: E402
 from mensagens import (BLUE, GREEN, ORANGE, button_rows, money, price_chart, send_discord,  # noqa: E402
                        send_discord_file, series_summary, stay_query, trip_embed, watch_button)
-from voos import (Leg, Trip, build_trips, date_pairs, fetch_cheapest, ground_cost,  # noqa: E402
-                  search_all, search_origins)
+from voos import (Leg, Trip, best_per_departure, build_searches, build_trips, date_pairs,  # noqa: E402
+                  fetch_cheapest, ground_cost, search_all, search_origins)
+
+MAX_FLEX_SEARCHES = 200   # datas flexíveis: acima disto demora demais (o Discord espera 15 min)
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -87,14 +91,38 @@ def apply_request(cfg: dict, ida: str | None, volta: str | None, top: int | None
                   destino: str | None = None, chegar_ate: int | None = None,
                   origem: str | None = None, today: date | None = None,
                   quando: str | None = None, bagagem: str | None = None,
-                  pessoas: int | None = None) -> dict:
+                  pessoas: int | None = None, noites: str | None = None) -> dict:
     """Config para um pedido à medida: só essas datas, top N, e opcionalmente
     outro destino/origem, hora mínima de partida na ida e hora máxima de
     chegada a casa na volta. 'tarde' na ida e 'cedo' na volta também valem.
 
     Com `quando` (ex. 'fins de semana de novembro') testa cada fim de semana,
-    sexta a partir das 17h (ou `hora`) -> domingo, e mostra o melhor de cada."""
+    sexta a partir das 17h (ou `hora`) -> domingo, e mostra o melhor de cada.
+
+    Datas flexíveis: `quando` 'entre 20/04 e 30/04' (ou um mês, ex. 'maio', com
+    `noites`) testa todas as idas e voltas dentro da janela com 2 a 7 noites (ou as
+    `noites` pedidas, ex. '3-5') e mostra o melhor dia de partida."""
+    window = None
     if quando:
+        window = parse_window(quando, today) or (month_window(quando, today) if noites else None)
+    if window:
+        if ida or volta:
+            raise ValueError("Usa 'quando' ou 'ida'/'volta', não os dois.")
+        a, b = window
+        lo, hi = parse_nights(noites)
+        span = (date.fromisoformat(b) - date.fromisoformat(a)).days
+        if span > MAX_FLEX_DAYS:
+            raise ValueError(f"A janela tem {span} dias; o máximo é {MAX_FLEX_DAYS}. Encurta as datas.")
+        if span < lo:
+            raise ValueError(f"Entre {fmt_day(a)} e {fmt_day(b)} não cabem {lo} noites.")
+        last_out = (date.fromisoformat(b) - timedelta(days=lo)).isoformat()
+        first_ret = (date.fromisoformat(a) + timedelta(days=lo)).isoformat()
+        out_days, ret_days = daterange(a, last_out), daterange(first_ret, b)
+        dates = {"outbound": [a, last_out], "return": [first_ret, b], "min_nights": lo, "max_nights": hi,
+                 "flexible": True}
+        top = top or 5
+        per_pair = 1
+    elif quando:
         if ida or volta:
             raise ValueError("Usa 'quando' ou 'ida'/'volta', não os dois.")
         labels = {}
@@ -126,6 +154,10 @@ def apply_request(cfg: dict, ida: str | None, volta: str | None, top: int | None
         dates = {"outbound": out, "return": ret, "min_nights": 0, "max_nights": 60}
         top = top or 3
         per_pair = top
+        if noites:          # ida e volta em intervalos + nº de noites: também é flexível
+            dates["min_nights"], dates["max_nights"] = parse_nights(noites)
+            dates["flexible"] = True
+            per_pair = 1
     dates["earliest_departure"] = {d: hora for d in out_days} if hora is not None else {}
     dates["latest_arrival"] = {d: chegar_ate for d in ret_days} if chegar_ate is not None else {}
 
@@ -158,6 +190,16 @@ def apply_request(cfg: dict, ida: str | None, volta: str | None, top: int | None
         new["search"]["passengers"] = pessoas
     new["max_queries_per_run"] = None
     new["request"] = {"per_pair": per_pair, "destino": destino, "origem": origem}
+    if dates.get("flexible"):
+        if not date_pairs(new):
+            raise ValueError("Não há nenhuma combinação de ida e volta com essas noites.")
+        if len(date_pairs(new)) > 10:
+            new["roundtrip_airports"] = []        # as idas e voltas soltas já cobrem tudo
+        n = len(build_searches(new))
+        if n > MAX_FLEX_SEARCHES:
+            raise ValueError(f"Isso dá {n} pesquisas (o máximo é {MAX_FLEX_SEARCHES}). Encurta a janela "
+                             "ou escolhe menos aeroportos/origens.")
+        new["search"]["workers"] = cfg["search"].get("explore_workers", 6)
     return new
 
 
@@ -239,6 +281,8 @@ def run(cfg: dict, request: str, dry_run: bool = False, fetch=fetch_cheapest,
         return 0
 
     trips = build_trips(legs, cfg, per_pair=cfg.get("request", {}).get("per_pair", 1))
+    if cfg["dates"].get("flexible"):
+        trips = best_per_departure(trips)
     top = trips[: cfg["alerts"]["summary_top_n"]]
     extra = " (voos + comboio, por pessoa)" if any(ground_cost(cfg, a) for a in cfg["airports"]) \
         else " (por pessoa)"
@@ -335,7 +379,9 @@ def watch_cfg(cfg: dict, w: dict) -> dict:
         "stay_city": w.get("stay_city"),
         "dates": w["dates"],
         "search": {**cfg["search"], "carry_on_bags": w.get("carry_on_bags", 0), "options_per_search": 1,
-                   "passengers": w.get("passengers", cfg["search"]["passengers"])},
+                   "passengers": w.get("passengers", cfg["search"]["passengers"]),
+                   # as flexíveis têm muitas pesquisas: em paralelo, como o /explorar
+                   "workers": cfg["search"].get("explore_workers", 6) if w["dates"].get("flexible") else 1},
         "max_queries_per_run": None,
     }
 
@@ -380,6 +426,8 @@ def watch_block(cfg: dict, w: dict, trips: list[Trip]) -> tuple[str, list[dict]]
     if not trips:
         return f"{head}\nPara já não encontrei voos para essas datas.", []
     wc = watch_cfg(cfg, w)
+    if w["dates"].get("flexible"):
+        trips = best_per_departure(trips)
     top = trips[: cfg["alerts"]["summary_top_n"]]
     stays = find_stays(top, wc)
     return head, [trip_embed(t, wc, rank=i, color=GREEN if w.get("max") and t.total <= w["max"] else BLUE,
@@ -524,7 +572,7 @@ def handle_pedido(cfg: dict, req: dict, dry_run: bool = False, fetch=fetch_cheap
         rc = apply_request(cfg, req.get("ida"), req.get("volta"), num("top"), num("sair_depois"),
                            destino=req.get("destino"), chegar_ate=num("chegar_ate"),
                            origem=req.get("origem"), today=today, quando=req.get("quando"),
-                           bagagem=req.get("bagagem"), pessoas=num("pessoas"))
+                           bagagem=req.get("bagagem"), pessoas=num("pessoas"), noites=req.get("noites"))
 
         if acao == "flight":
             return run(rc, request_title(rc, req.get("destino")), dry_run=dry_run, fetch=fetch, sleep=sleep)
@@ -675,6 +723,7 @@ def main() -> int:
     p.add_argument("--origem", help="pedido à medida: aeroporto de partida (por defeito o do config)")
     p.add_argument("--quando", help="pedido à medida: ex. 'fins de semana de novembro'")
     p.add_argument("--bagagem", help="pedido à medida: 'cabine' para incluir mala de cabine")
+    p.add_argument("--noites", help="datas flexíveis: nº de noites, ex. 4 ou 3-5")
     p.add_argument("--pedido-json", help="pedido vindo do Discord (/flight, /vigiar...), em JSON")
     args = p.parse_args()
 
@@ -695,7 +744,8 @@ def main() -> int:
     if args.ida or args.volta or args.destino or args.quando:
         req = {"acao": "flight", "ida": args.ida, "volta": args.volta, "destino": args.destino,
                "origem": args.origem, "top": args.top, "sair_depois": args.hora,
-               "chegar_ate": args.chegar_ate, "quando": args.quando, "bagagem": args.bagagem}
+               "chegar_ate": args.chegar_ate, "quando": args.quando, "bagagem": args.bagagem,
+               "noites": args.noites}
         return handle_pedido(cfg, req, dry_run=args.dry_run)
 
     return run_watches(cfg, dry_run=args.dry_run, summary=args.summary)
@@ -719,6 +769,10 @@ def request_title(cfg: dict, destino: str | None, with_top: bool = True) -> str:
             f"{d['labels'][f'{o}>{r}']} ({fmt_day(o)} → {fmt_day(r)})" for o, r in d["pairs"])
     elif d.get("pairs"):
         when = "fins de semana " + ", ".join(fmt_day(o, weekday=False) for o, _ in d["pairs"]) + " (sex → dom)"
+    elif d.get("flexible"):
+        lo, hi = d["min_nights"], d["max_nights"]
+        nights = f"{lo} noite{'s' if lo != 1 else ''}" if lo == hi else f"{lo} a {hi} noites"
+        when = f"datas flexíveis entre {fmt_day(d['outbound'][0])} e {fmt_day(d['return'][1])}, {nights}"
     else:
         when = f"{span(*d['outbound'])} → {span(*d['return'])}"
     title = f"{where}, {when}"
