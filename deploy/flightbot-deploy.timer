@@ -1,0 +1,10 @@
+# Vê de 2 em 2 minutos se há commits novos na master.
+[Unit]
+Description=FlightBot: deploy automático de 2 em 2 minutos
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target

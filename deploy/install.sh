@@ -13,9 +13,12 @@ uv pip install --python .venv/bin/python -q -r requirements.txt
 chmod 600 .env
 
 mkdir -p ~/.config/systemd/user
-ln -sf "$PWD/deploy/flightbot.service" ~/.config/systemd/user/flightbot.service
+for unit in flightbot.service flightbot-deploy.service flightbot-deploy.timer; do
+    ln -sf "$PWD/deploy/$unit" ~/.config/systemd/user/$unit
+done
 systemctl --user daemon-reload
 systemctl --user enable flightbot >/dev/null
+systemctl --user enable --now flightbot-deploy.timer >/dev/null   # deploy automático (git push -> VM)
 systemctl --user restart flightbot
 sleep 5
 systemctl --user --no-pager status flightbot | head -5

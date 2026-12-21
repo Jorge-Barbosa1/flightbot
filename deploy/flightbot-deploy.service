@@ -1,0 +1,9 @@
+# Deploy automático (ver deploy/autodeploy.sh). Disparado por flightbot-deploy.timer.
+[Unit]
+Description=FlightBot: puxa os commits novos da master
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/flightbot
+ExecStart=%h/flightbot/deploy/autodeploy.sh
