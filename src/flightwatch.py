@@ -464,7 +464,8 @@ def run_watches(cfg: dict, dry_run: bool = False, summary: bool = False, fetch=f
         found = found or bool(trips)
         for text, embeds in msgs:
             send_discord(text, dry_run, embeds=embeds)
-        blocks.setdefault(w.get("user"), []).append(watch_block(cfg, w, trips))
+        if summary:         # o bloco pesquisa o alojamento: só quando há resumo para mandar
+            blocks.setdefault(w.get("user"), []).append(watch_block(cfg, w, trips))
     health_check(state, found, errors, dry_run)
     if summary:
         for user, parts in blocks.items():
@@ -641,6 +642,10 @@ def explore(cfg: dict, req: dict, num, dry_run: bool, fetch=fetch_cheapest,
     e devolve o ranking do mais barato para o mais caro (melhor viagem de cada cidade)."""
     cities: dict[str, list[str]] = cfg["explore"]
     codes = list(dict.fromkeys(c for cs in cities.values() for c in cs))
+    if req.get("quando") and parse_window(req["quando"], today):
+        raise ValueError("No /explorar não dá para usar datas flexíveis (seriam pesquisas demais para "
+                         "tantos destinos). Usa fins de semana, feriados ou ida/volta; ou o /flight "
+                         "com um destino e quando:'entre 20/04 e 30/04'.")
     rc = apply_request(cfg, req.get("ida"), req.get("volta"), 1, num("sair_depois"),
                        destino=",".join(codes), chegar_ate=num("chegar_ate"), origem=req.get("origem"),
                        today=today, quando=req.get("quando"), bagagem=req.get("bagagem"),

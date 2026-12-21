@@ -893,3 +893,24 @@ def test_flexible_shows_best_day_to_leave(cfg, monkeypatch):
     first = text.index("✈️ 1.")
     assert "50 €/pessoa · qui 22 abr → seg 26 abr" in text[first:first + 60]
     assert text.count("· qui 22 abr →") == 1                                   # um cartão por dia de ida
+
+
+def test_scheduled_checks_only_look_up_stays_for_the_summary(cfg, tmp_path, discord, monkeypatch):
+    calls = []
+    monkeypatch.setattr(alojamento, "fetch_stays", lambda *q: calls.append(q))
+    cfg["stays"] = {"airbnb": True}
+    paths = watch_paths(tmp_path)
+    add_watch(cfg, paths, user="42")
+    prices = fake_fetch({("OPO", "MAD"): 30, ("MAD", "OPO"): 30})
+    calls.clear()
+    fw.run_watches(cfg, fetch=prices, sleep=lambda s: None, today=TODAY, **paths)
+    assert calls == []                                          # verificação: não vai ao Airbnb
+    fw.run_watches(cfg, summary=True, fetch=prices, sleep=lambda s: None, today=TODAY, **paths)
+    assert calls                                                # resumo: vai
+
+
+def test_explore_refuses_flexible_window(cfg, tmp_path, discord):
+    cfg["explore"] = {"Madrid": ["MAD"]}
+    fw.handle_pedido(cfg, {"acao": "explorar", "quando": "entre 20/04 e 30/04"}, today=TODAY,
+                     **watch_paths(tmp_path))
+    assert discord[-1].startswith("❌") and "datas flexíveis" in discord[-1]
