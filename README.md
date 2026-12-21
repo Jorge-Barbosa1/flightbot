@@ -24,7 +24,7 @@ dessa viagem, com aviso quando o preço baixar.
 |---|---|
 | 🔎 **Pesquisa à medida** | `/flight` para qualquer cidade, aeroporto ou **país** inteiro |
 | 🌍 **Para onde é mais barato?** | `/explorar` testa ~25 destinos e devolve o ranking |
-| 📅 **Datas flexíveis** | "fins de semana de novembro", "próximos 4 fins de semana", "tarde 23/10" |
+| 📅 **Datas flexíveis** | "fins de semana de novembro", "próximos 4 fins de semana", "tarde 23/10", ou `quando:entre 20/04 e 30/04 noites:3-5` para descobrir o melhor dia para ir |
 | 🎉 **Feriados e pontes** | "próximos feriados", "pontes de dezembro": conhece os feriados portugueses (e o São João) e monta os fins de semana prolongados |
 | 👫 **Preço real para 2** | Pesquisa logo para o nº de pessoas: se só houver 1 lugar àquele preço, vê-se |
 | 👀 **Vigilâncias** | Cada pessoa vigia as suas viagens: `/vigiar` (com ou sem preço máximo) ou um clique no botão **👀** de um resultado. Verifica 3× por dia e avisa-te no canal |
@@ -35,9 +35,10 @@ dessa viagem, com aviso quando o preço baixar.
 | 🔀 **Mistura companhias** | Ida por uma companhia, volta por outra, até por aeroportos diferentes |
 | 🚆 **Aeroportos vizinhos** | Soma o comboio até ao destino final (ex. voar para Weeze e apanhar o comboio para Amesterdão) |
 | 🚉 **Partir de Lisboa** | Testa também Lisboa (ou Vigo/Santiago), com o comboio desde o Porto e o tempo para lá chegar |
-| 🏨 **Alojamento** | Cada resultado traz links para o Booking e o Airbnb já com a cidade e as datas |
+| 🏨 **Alojamento** | Cada viagem traz o Airbnb mais barato e o mais barato bem avaliado para essas datas (e o total voos + casa por pessoa), mais links para o Booking e o Airbnb |
 | 🚀 **Deploy automático** | Um push para a `master` chega ao bot em ~2 minutos, só se os testes passarem |
 | 💾 **Cópia de segurança** | Todos os dias às 4h as vigilâncias e o histórico vão para o Discord num `.zip` |
+| 💓 **Sinal de vida** | Com o healthchecks.io, recebes um email se o bot ou a VM forem abaixo |
 | ⚠️ **Avisa se avariar** | Se o Google bloquear ou a página mudar, avisa no Discord (e outra vez quando voltar ao normal) |
 | 🇳🇱 **Koningsdag 2027** | A viagem que deu origem a isto (agora a vigilância #2, com Lisboa e o comboio até Amesterdão) |
 
@@ -49,6 +50,8 @@ Tudo grátis: sem APIs pagas e sem IA, a correr numa VM.
 /flight   destino:Madrid ida:tarde 23/10 volta:cedo 25/10
 /flight   destino:Itália quando:fins de semana de novembro bagagem:com mala de cabine
 /flight   destino:Holanda ida:24/04 volta:01/05 origem:OPO,LIS
+/flight   destino:Roma quando:entre 20/04 e 30/04 noites:3-5
+/flight   destino:Londres quando:maio noites:4
 /explorar quando:fins de semana de novembro max:100
 /explorar quando:pontes de dezembro
 /vigiar   destino:Holanda max:140 ida:tarde 23/04 volta:01/05
@@ -67,6 +70,7 @@ Tudo grátis: sem APIs pagas e sem IA, a correr numa VM.
 | `destino` | `Madrid`, `Londres`, `Holanda`, `Espanha`, `MAD`, `MAD,BCN` | Cidade, país (todos os aeroportos principais) ou códigos |
 | `ida` / `volta` | `23/10`, `23/10/2026`, `23/10 a 24/10`, `tarde 23/10`, `cedo 25/10` | Sem ano usa a próxima vez que o dia acontece. **tarde** = sair a partir das 17h; **cedo** = chegar ao Porto até às 15h |
 | `quando` | `fins de semana de novembro`, `próximos 4 fins de semana`, `este fim de semana` | Em vez de ida/volta: testa cada fim de semana (sexta 17h → domingo) |
+| `quando` *(flexível)* + `noites` | `entre 20/04 e 30/04` + `3-5`, `maio` + `4` | Testa todas as idas e voltas dentro da janela (máx. 45 dias) com essas noites (por defeito 2 a 7) e mostra o melhor dia de partida |
 | `quando` *(feriados)* | `próximos feriados`, `próximos 6 feriados`, `pontes de dezembro` | Fins de semana prolongados: feriado à segunda/sexta, ou com ponte se calhar à terça/quinta |
 | `pessoas` | `2`, `4` | Para quantas pessoas pesquisar (por defeito 2); o preço continua por pessoa |
 | `sair_depois` / `chegar_ate` | `18`, `14` | Horas exatas para a ida e a volta |
@@ -160,9 +164,12 @@ python src/flightwatch.py --dry-run --destino Roma --quando "fins de semana de n
    `journalctl --user -u flightbot -f` (bot) e `journalctl --user -u flightbot-deploy` (deploy).
    Se um deploy falhar, o aviso diz porquê; depois de resolver, um novo push (ou apagar
    `data/.deploy_failed`) faz tentar outra vez.
-4. **Recuperar os dados** (se a VM morrer): descarregar o último `flightbot-data-AAAA-MM-DD.zip` do
+4. **Sinal de vida (opcional)**: criar uma conta grátis em <https://healthchecks.io>, um check com
+   *Period* 30 min e *Grace* 30 min, e pôr o URL de ping em `HEALTHCHECK_URL` no `.env`
+   (depois `systemctl --user restart flightbot`). Se o bot ou a VM forem abaixo, chega um email.
+5. **Recuperar os dados** (se a VM morrer): descarregar o último `flightbot-data-AAAA-MM-DD.zip` do
    Discord e descompactar para `~/flightbot/data/`.
-5. Adicionar o bot a um servidor:
+6. Adicionar o bot a um servidor:
    `https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot+applications.commands`
 </details>
 
@@ -190,6 +197,7 @@ src/voos.py                  pesquisa no Google Flights e combinações de ida e
 src/mensagens.py             cartões do Discord, envio e gráfico do /historico
 src/datas.py                 datas, fins de semana, feriados e pontes
 src/lugares.py               cidades/países -> aeroportos
+src/alojamento.py            preços do Airbnb para cada viagem
 config.yaml                  definições gerais
 deploy/                      serviços systemd, instalação e deploy automático na VM
 .github/workflows/tests.yml  testes em cada push e pull request
@@ -207,7 +215,8 @@ pytest -q
 ## Limites
 
 - **É scraping:** se o Google mudar a página, o `fast-flights` pode deixar de funcionar. A pesquisa
-  está isolada em `fetch_cheapest()` para ser fácil trocar de fonte.
+  está isolada em `voos.fetch_cheapest()` para ser fácil trocar de fonte. O mesmo vale para o
+  Airbnb (`alojamento.py`): se falhar, os cartões saem só com os links.
 - **Escalas:** por defeito só voos diretos ou com 1 escala (`max_stops` no config). Para longo curso
   (ex. Las Vegas) pode não haver nada com 1 escala; põe `max_stops: 2` ou `null`.
 - **Malas de porão:** o Google Flights não soma o preço das malas de porão, só o da mala de cabine.

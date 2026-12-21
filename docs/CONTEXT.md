@@ -25,6 +25,13 @@ Jorge e a namorada querem ir aos Países Baixos no **Koningsdag** (o Dia do Rei,
   ficheiros do systemd). Avisa no canal quando atualiza e quando falha (uma vez por commit). O
   GitHub não chega à VM (rede privada), por isso é a VM que vai buscar.
 - **Testes também no GitHub Actions** (`.github/workflows/tests.yml`) em cada push e PR.
+- **Código em módulos** (`src/`): `flightwatch.py` (pedidos, vigilâncias, main), `voos.py`
+  (Google Flights e combinações), `mensagens.py` (cartões e envio), `datas.py`, `lugares.py` e
+  `alojamento.py` (Airbnb).
+- **Dados gravados de forma atómica** (ficheiro ao lado + troca): um reinício a meio não os estraga.
+  O deploy espera que não haja pesquisas a correr antes de reiniciar.
+- **Sinal de vida**: com `HEALTHCHECK_URL`, o bot faz ping ao healthchecks.io de 30 em 30 minutos;
+  se parar (bot ou VM em baixo), chega um email.
 - **Dados só na VM** (`data/watches.json`, `data/state.json`, no `.gitignore`). Cópia diária para o
   Discord como `.zip` (`--backup`), para o canal de `DISCORD_BACKUP_WEBHOOK_URL` se existir. Não vai
   para o repo porque o repo é **público** e as vigilâncias têm IDs do Discord e datas de viagem.
@@ -42,7 +49,7 @@ Jorge e a namorada querem ir aos Países Baixos no **Koningsdag** (o Dia do Rei,
 
 - **Sem IA e sem APIs pagas**: um script chega. Tudo grátis.
 - **Preços**: `fast-flights` (scraping do Google Flights, sem chave), com duas correções nossas
-  (página de consentimento da UE e lista de "melhores voos"). Isolado em `fetch_cheapest()`.
+  (página de consentimento da UE e lista de "melhores voos"). Isolado em `voos.fetch_cheapest()`.
   Confirmado: funciona, e da VM o Google não bloqueia.
 - **Preço por pessoa, pesquisado já para o nº de pessoas** (por defeito 2): se só houver 1 lugar
   àquele preço, vê-se.
@@ -58,8 +65,10 @@ Jorge e a namorada querem ir aos Países Baixos no **Koningsdag** (o Dia do Rei,
 
 ## Ideias para depois
 
-- [ ] Alojamento no radar com preços (hoje só há links para o Booking e o Airbnb).
-- [ ] Modo "datas flexíveis": o dia de ida mais barato dentro de uma janela grande.
+- [x] Preços de alojamento: o Airbnb (o Booking bloqueia pedidos automáticos, fica só o link).
+- [x] Datas flexíveis: `quando:entre 20/04 e 30/04 noites:3-5`.
+- [ ] Ordenar também por voos + alojamento (hoje ordena só pelos voos).
+- [ ] Resumos e alertas pessoais por mensagem privada ou numa thread por pessoa.
 
 ## Checklist da viagem (para além dos voos)
 

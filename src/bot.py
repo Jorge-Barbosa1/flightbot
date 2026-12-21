@@ -15,6 +15,8 @@ Variáveis (.env na raiz do repo):
   DISCORD_WEBHOOK_URL  canal dos alertas e dos resumos diários
   DISCORD_BACKUP_WEBHOOK_URL (opcional) canal da cópia de segurança diária (senão vai para o de cima)
   ALLOWED_USERS        (opcional) IDs do Discord autorizados, separados por vírgulas
+  HEALTHCHECK_URL      (opcional) URL de ping do healthchecks.io: o bot faz ping de 30 em 30
+                       minutos e, se deixar de fazer (bot ou VM em baixo), o healthchecks avisa por email
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ LISBON = ZoneInfo("Europe/Lisbon")
 SUMMARY_AT = time(8, 30, tzinfo=LISBON)
 CHECKS_AT = [time(13, 30, tzinfo=LISBON), time(19, 30, tzinfo=LISBON)]
 BACKUP_AT = time(4, 0, tzinfo=LISBON)
+HEARTBEAT_MINUTES = 30
 NAMES = {c["name"] for c in COMMANDS}
 WRITERS = {"vigiar", "parar"}     # mexem em data/: vão um de cada vez, como as agendadas
 
@@ -115,6 +118,8 @@ class FlightBot(discord.Client):
         self.daily_summary.start()
         self.checks.start()
         self.backup.start()
+        if os.environ.get("HEALTHCHECK_URL"):
+            self.heartbeat.start()
 
     async def close(self) -> None:
         if self.web:
@@ -203,6 +208,21 @@ class FlightBot(discord.Client):
     @tasks.loop(time=BACKUP_AT)
     async def backup(self) -> None:
         await self.scheduled("--backup")
+
+    @tasks.loop(minutes=HEARTBEAT_MINUTES)
+    async def heartbeat(self) -> None:
+        """'Estou vivo' para o healthchecks.io. Só sai se o bot estiver ligado ao Discord."""
+        if not self.is_ready():
+            return
+        try:
+            async with self.web.get(os.environ["HEALTHCHECK_URL"], timeout=aiohttp.ClientTimeout(total=15)):
+                pass
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            print("ping do healthcheck falhou:", e, flush=True)
+
+    @heartbeat.before_loop
+    async def _heartbeat_after_login(self) -> None:
+        await self.wait_until_ready()      # o primeiro ping só depois de ligado
 
 
 def main() -> None:
