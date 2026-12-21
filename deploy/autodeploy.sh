@@ -27,6 +27,12 @@ new=$(git rev-parse origin/master)
 [ "$old" = "$new" ] && exit 0
 [ "$(cat "$FAILED_MARK" 2>/dev/null)" = "$new" ] && exit 0    # já falhou e já avisei: espera por outro push
 
+# uma pesquisa a correr (pedido ou agendada)? espera pela próxima volta, para não a matar a meio
+if pgrep -u "$(id -u)" -f "src/flightwatch.py" >/dev/null; then
+    echo "há uma pesquisa a correr, tento daqui a 2 minutos"
+    exit 0
+fi
+
 fail() {    # fail "título" "detalhes": avisa uma vez por commit e não atualiza
     echo "$1: $2"
     echo "$new" > "$FAILED_MARK"

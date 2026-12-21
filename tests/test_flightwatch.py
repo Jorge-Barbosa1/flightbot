@@ -759,3 +759,32 @@ def test_backup_zips_data(tmp_path, monkeypatch):
     assert "2 vigilâncias" in text
     z = zipfile.ZipFile(io.BytesIO(data))
     assert sorted(z.namelist()) == ["s.json", "w.json"] and b"99" in z.read("s.json")
+
+
+# ---------------------------------------------------------------- ficheiros
+def test_corrupt_watches_stop_instead_of_wiping(tmp_path):
+    p = tmp_path / "w.json"
+    p.write_text('[{"id": 1}, {"id"', encoding="utf-8")            # cortado a meio
+    with pytest.raises(RuntimeError, match="estragado"):
+        fw.load_watches(p)
+    assert p.exists()                                                # não mexe no ficheiro
+
+
+def test_corrupt_state_is_set_aside(tmp_path):
+    p = tmp_path / "s.json"
+    p.write_text('{"watch:1": {', encoding="utf-8")
+    assert fw.load_state(p) == {}
+    assert not p.exists() and len(list(tmp_path.glob("s.json.estragado-*"))) == 1
+
+
+def test_write_json_is_atomic(tmp_path, monkeypatch):
+    p = tmp_path / "w.json"
+    fw.save_watches([{"id": 1}], p)
+
+    def boom(*a, **k):
+        raise OSError("o processo morreu a meio")
+
+    monkeypatch.setattr(fw.json, "dump", boom)
+    with pytest.raises(OSError):
+        fw.save_watches([{"id": 2}], p)
+    assert fw.load_watches(p) == [{"id": 1}]                         # o antigo fica inteiro

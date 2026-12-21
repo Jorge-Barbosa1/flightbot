@@ -721,11 +721,32 @@ def arrives_by(arrival, day: str, max_hour: int) -> bool:
 
 
 # ---------------------------------------------------------------- estado
+def write_json(path: Path, data) -> None:
+    """Grava de forma atómica: escreve num ficheiro ao lado e troca. Se o processo
+    morrer a meio (ex. o bot a reiniciar), fica o ficheiro antigo inteiro."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, sort_keys=isinstance(data, dict), ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def set_aside(path: Path) -> Path:
+    """Põe de lado um ficheiro estragado (não o apaga) e devolve onde ficou."""
+    bad = path.with_name(f"{path.name}.estragado-{datetime.now():%Y%m%d-%H%M%S}")
+    path.rename(bad)
+    return bad
+
+
 def load_state(path: Path = STATE_PATH) -> dict:
     if path.exists():
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
+            # o estado é só histórico: guarda-se o estragado e começa-se de novo
+            print(f"! {path.name} estragado, guardado em {set_aside(path).name}; começo com o estado vazio")
             return {}
         # descarta chaves do formato antigo (ida+volta por rota)
         return {k: v for k, v in state.items() if ">" in k or k.startswith(("_", "watch:"))}
@@ -733,8 +754,7 @@ def load_state(path: Path = STATE_PATH) -> dict:
 
 
 def save_state(state: dict, path: Path = STATE_PATH) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2, sort_keys=True, ensure_ascii=False), encoding="utf-8")
+    write_json(path, state)
 
 
 # ---------------------------------------------------------------- mensagens
@@ -1187,17 +1207,19 @@ def trend_signal(tstate: dict, total: float, now: str, min_drop: float, label: s
 
 # ---------------------------------------------------------------- vigilâncias
 def load_watches(path: Path = WATCHES_PATH) -> list[dict]:
-    if path.exists():
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            pass
-    return []
+    """As vigilâncias de toda a gente. Se o ficheiro estiver estragado pára tudo
+    (em vez de o tratar como vazio, o que fazia o próximo /vigiar apagar as outras)."""
+    if not path.exists():
+        return []
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"{path} está estragado ({e}). Recuperar da última cópia de segurança "
+                           "no Discord (flightbot-data-*.zip).") from e
 
 
 def save_watches(watches: list[dict], path: Path = WATCHES_PATH) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(watches, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_json(path, watches)
 
 
 def active_watches(watches: list[dict], today: date | None = None) -> list[dict]:
