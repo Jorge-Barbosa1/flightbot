@@ -26,6 +26,11 @@ search:
   delay_seconds: 3       # pausa entre pesquisas (não abuses do Google)
   explore_workers: 6     # /explorar e /resumo: pesquisas em paralelo
 
+# Alojamento: preço do Airbnb (total da estadia, já com taxas) em cada cartão de viagem.
+# Uma pesquisa por cidade e datas; se falhar, o cartão mostra só os links.
+stays:
+  airbnb: true
+
 alerts:
   min_drop_to_realert: 5       # só volta a alertar a mesma vigilância se baixar >= 5 EUR
   summary_top_n: 5             # viagens por vigilância no resumo diário e no /resumo

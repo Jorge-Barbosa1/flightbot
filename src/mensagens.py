@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 import requests
 
+from alojamento import StayPrices
 from datas import fmt_day
 from lugares import AIRPORT_CITY
 from voos import Leg, Trip, earliest_hour, latest_arrival, origin_codes, origin_info
@@ -61,24 +62,42 @@ def leg_field(label: str, leg: Leg, ground: float, cfg: dict, home: float = 0) -
     return {"name": name[:256], "value": "\n".join(lines)[:1024], "inline": True}, notes
 
 
-def stay_links(trip: Trip, cfg: dict) -> dict | None:
-    """Campo '🏨 Alojamento em Amsterdam' com os links do Booking e do Airbnb já
-    com as datas da viagem (None se não se souber a cidade)."""
+def stay_query(trip: Trip, cfg: dict) -> tuple[str, str, str, int] | None:
+    """(cidade, entrada, saída, pessoas) para procurar alojamento, ou None se não
+    se souber a cidade."""
     city = cfg.get("stay_city") or AIRPORT_CITY.get(trip.out.to)
-    if not city:
+    return (city, trip.out.day, trip.ret_day, cfg["search"]["passengers"]) if city else None
+
+
+def stay_links(trip: Trip, cfg: dict, prices: StayPrices | None = None) -> dict | None:
+    """Campo '🏨 Alojamento em Amsterdam': o preço do Airbnb (se o tivermos) e os
+    links do Booking e do Airbnb já com as datas da viagem."""
+    q = stay_query(trip, cfg)
+    if not q:
         return None
-    n, q = cfg["search"]["passengers"], quote(city)
-    ci, co = trip.out.day, trip.ret_day
-    booking = (f"https://www.booking.com/searchresults.pt-pt.html?ss={q}&checkin={ci}&checkout={co}"
+    city, ci, co, n = q
+    booking = (f"https://www.booking.com/searchresults.pt-pt.html?ss={quote(city)}&checkin={ci}&checkout={co}"
                f"&group_adults={n}&no_rooms=1")
-    airbnb = f"https://www.airbnb.pt/s/{q}/homes?checkin={ci}&checkout={co}&adults={n}"
-    return {"name": f"🏨 Alojamento em {city}", "value": f"[Booking]({booking}) · [Airbnb]({airbnb})",
-            "inline": False}
+    airbnb = f"https://www.airbnb.pt/s/{quote(city)}/homes?checkin={ci}&checkout={co}&adults={n}"
+    lines = []
+    if prices:
+        nights = trip.nights or 1
+        c = prices.cheapest
+        lines.append(f"Airbnb desde **[{money(c.total)}]({c.url})** ({money(c.total / nights)}/noite)")
+        if prices.good and prices.good != c:
+            g = prices.good
+            stars = f"{g.rating:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+            lines.append(f"bem avaliado: **[{money(g.total)}]({g.url})** ★ {stars} ({g.reviews})")
+        lines.append(f"total para {n}, {nights} noite{'s' if nights != 1 else ''}")
+    lines.append(f"[Booking]({booking}) · [Airbnb]({airbnb})")
+    return {"name": f"🏨 Alojamento em {city}", "value": "\n".join(lines)[:1024], "inline": False}
 
 
-def trip_embed(trip: Trip, cfg: dict, rank: int | None = None, color: int = BLUE) -> dict:
+def trip_embed(trip: Trip, cfg: dict, rank: int | None = None, color: int = BLUE,
+               stays: dict | None = None) -> dict:
     """Uma viagem como cartão do Discord: preço e datas no título, ida e volta
-    lado a lado, alojamento por baixo e o transporte em terra no rodapé."""
+    lado a lado, alojamento por baixo e o transporte em terra no rodapé.
+    `stays`: preços de alojamento já pesquisados, por stay_query()."""
     n = cfg["search"]["passengers"]
     cur = trip.out.currency
     num = f"{rank}. " if rank else ""
@@ -88,13 +107,17 @@ def trip_embed(trip: Trip, cfg: dict, rank: int | None = None, color: int = BLUE
     label = (cfg["dates"].get("labels") or {}).get(trip.key)
     if label:
         desc += f" · 🎉 {label}"
+    prices = (stays or {}).get(stay_query(trip, cfg))
+    if prices:
+        with_stay = trip.total + prices.cheapest.total / n
+        desc += f"\n✈️ + 🏨 desde **{money(with_stay, cur)}/pessoa** (voos + Airbnb mais barato)"
     if trip.ret is None:
         legs = [leg_field("Ida e volta", trip.out, trip.ground_out, cfg)]
     else:
         legs = [leg_field("Ida", trip.out, trip.ground_out, cfg, trip.home_out),
                 leg_field("Volta", trip.ret, trip.ground_ret, cfg, trip.home_ret)]
     fields = [f for f, _ in legs]
-    stay = stay_links(trip, cfg)
+    stay = stay_links(trip, cfg, prices)
     if stay:
         fields.append(stay)
     embed = {"title": title[:256], "description": desc, "color": color, "fields": fields}

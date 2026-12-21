@@ -44,11 +44,12 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import alojamento  # noqa: E402
 from datas import (EARLY_HOUR, EARLY_WORDS, LATE_HOUR, LATE_WORDS, daterange, fmt_day,  # noqa: E402
                    is_holiday_text, parse_holidays, parse_span, parse_when, split_words)
 from lugares import is_country, resolve_airports  # noqa: E402
 from mensagens import (BLUE, GREEN, ORANGE, button_rows, money, price_chart, send_discord,  # noqa: E402
-                       send_discord_file, series_summary, trip_embed, watch_button)
+                       send_discord_file, series_summary, stay_query, trip_embed, watch_button)
 from voos import (Leg, Trip, build_trips, date_pairs, fetch_cheapest, ground_cost,  # noqa: E402
                   search_all, search_origins)
 
@@ -218,6 +219,15 @@ def backup(dry_run: bool = False, watches_path: Path = WATCHES_PATH, state_path:
     return 0
 
 
+def find_stays(trips: list[Trip], cfg: dict) -> dict:
+    """Preços do Airbnb para as viagens que vão ser mostradas (se `stays.airbnb`
+    estiver ligado no config). Uma pesquisa por cidade e datas, em paralelo."""
+    if not (cfg.get("stays") or {}).get("airbnb"):
+        return {}
+    queries = [q for q in (stay_query(t, cfg) for t in trips) if q]
+    return alojamento.fetch_many(queries, fetch=alojamento.fetch_stays)
+
+
 def run(cfg: dict, request: str, dry_run: bool = False, fetch=fetch_cheapest,
         sleep=time.sleep) -> int:
     """Pedido à medida (/flight) com o título `request`: manda o top N para o
@@ -235,7 +245,9 @@ def run(cfg: dict, request: str, dry_run: bool = False, fetch=fetch_cheapest,
     body = f"🔎 **Pedido: {request}**{extra}\n"
     body += "👀 Carrega num botão para vigiar essas datas e seres avisado quando baixar." if top \
         else "Não encontrei voos para essas datas."
-    embeds = [trip_embed(t, cfg, rank=i, color=GREEN if i == 1 else BLUE) for i, t in enumerate(top, 1)]
+    stays = find_stays(top, cfg)
+    embeds = [trip_embed(t, cfg, rank=i, color=GREEN if i == 1 else BLUE, stays=stays)
+              for i, t in enumerate(top, 1)]
     rows = button_rows([watch_button(f"👀 {i}. {fmt_day(t.out.day)} → {fmt_day(t.ret_day)}", t, cfg)
                         for i, t in enumerate(top[:5], 1)])
     send_discord(body, dry_run, rows, embeds=embeds)
@@ -344,8 +356,9 @@ def check_watch(cfg: dict, w: dict, wstate: dict, now: str, fetch=fetch_cheapest
     last = wstate.get("last_alerted")
     if under and (last is None or best.total <= last - min_drop):
         who = f"<@{w['user']}> " if w.get("user") else ""
+        stays = find_stays(under[:3], wc)
         msgs.append((f"🔔 {who}**Vigilância #{w['id']}** ({w['label']}): abaixo de {w['max']} €/pessoa!",
-                     [trip_embed(t, wc, color=GREEN) for t in under[:3]]))
+                     [trip_embed(t, wc, color=GREEN, stays=stays) for t in under[:3]]))
         wstate["last_alerted"] = best.total
     signal = trend_signal(wstate.setdefault("trend", {}), best.total, now, min_drop, f"Vigilância #{w['id']}")
     if signal:
@@ -367,8 +380,11 @@ def watch_block(cfg: dict, w: dict, trips: list[Trip]) -> tuple[str, list[dict]]
     if not trips:
         return f"{head}\nPara já não encontrei voos para essas datas.", []
     wc = watch_cfg(cfg, w)
-    return head, [trip_embed(t, wc, rank=i, color=GREEN if w.get("max") and t.total <= w["max"] else BLUE)
-                  for i, t in enumerate(trips[: cfg["alerts"]["summary_top_n"]], 1)]
+    top = trips[: cfg["alerts"]["summary_top_n"]]
+    stays = find_stays(top, wc)
+    return head, [trip_embed(t, wc, rank=i, color=GREEN if w.get("max") and t.total <= w["max"] else BLUE,
+                             stays=stays)
+                  for i, t in enumerate(top, 1)]
 
 
 def send_summary(title: str, blocks: list[tuple[str, list[dict]]], dry_run: bool = False) -> None:
@@ -556,7 +572,8 @@ def handle_pedido(cfg: dict, req: dict, dry_run: bool = False, fetch=fetch_cheap
                         ", ainda acima do limite."
                 body += f"\n\nAgora o melhor está a **{best.total:.0f} €/pessoa**{state_txt}"
                 color = GREEN if limit and best.total <= limit else BLUE
-                embeds = [trip_embed(best, watch_cfg(cfg, w), color=color)]
+                wc = watch_cfg(cfg, w)
+                embeds = [trip_embed(best, wc, color=color, stays=find_stays([best], wc))]
             else:
                 body += "\n\nPara já não encontrei voos para essas datas."
                 embeds = []

@@ -5,6 +5,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+import alojamento  # noqa: E402
 import datas  # noqa: E402
 import flightwatch as fw  # noqa: E402
 import mensagens  # noqa: E402
@@ -791,3 +792,45 @@ def test_write_json_is_atomic(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         fw.save_watches([{"id": 2}], p)
     assert fw.load_watches(p) == [{"id": 1}]                         # o antigo fica inteiro
+
+
+# ---------------------------------------------------------------- alojamento (Airbnb)
+def _airbnb_page(results):
+    import base64
+    import json
+    rows = []
+    for room, price, rating, discounted in results:
+        comps = ([{"originalPrice": f"{price + 50}\u00a0€"}, {"discountedPrice": f"{price}\u00a0€"}]
+                 if discounted else [{"price": f"{price}\u00a0€"}])
+        rows.append({"title": f"Casa {room}", "avgRatingLocalized": rating,
+                     "structuredDisplayPrice": {"primaryLine": {"orderedComponents": comps}},
+                     "demandStayListing": {"id": base64.b64encode(f"DemandStayListing:{room}".encode()).decode()}})
+    data = {"niobeClientData": [[None, {"data": {"presentation": {"staysSearch": {"results": {
+        "searchResults": rows}}}}}]]}
+    return f'<script id="data-deferred-state-0" type="application/json">{json.dumps(data)}</script>'
+
+
+def test_parse_airbnb_cheapest_and_well_rated():
+    page = _airbnb_page([(1, 300, "4,9 (200)", False), (2, 210, "Novo", False),
+                         (3, 1234, "4,95 (50)", False), (4, 250, "4,8 (40)", True)])
+    p = alojamento.parse_stays(page, "2027-02-12", "2027-02-15", 2)
+    assert p.count == 4 and p.cheapest.total == 210                      # sem avaliações, mas o mais barato
+    assert p.good.total == 250 and p.good.rating == 4.8                  # com desconto: conta o descontado
+    assert p.good.url == "https://www.airbnb.pt/rooms/4?check_in=2027-02-12&check_out=2027-02-15&adults=2"
+    assert alojamento.parse_stays("<html>bloqueado</html>", "a", "b", 2) is None
+
+
+def test_card_with_stay_prices(cfg, monkeypatch):
+    t = fw.Trip(leg("OPO", "AMS", "2027-04-25", 60), leg("AMS", "OPO", "2027-04-28", 70), 0, 0)
+    good = alojamento.Stay(360, "Casa", 4.83, 120, "http://room/2")
+    prices = alojamento.StayPrices(alojamento.Stay(300, "Casa", None, 0, "http://room/1"), good, 18)
+    calls = []
+    monkeypatch.setattr(alojamento, "fetch_stays", lambda *q: calls.append(q) or prices)
+    assert fw.find_stays([t], cfg) == {}                                   # desligado no config
+    cfg["stays"] = {"airbnb": True}
+    stays = fw.find_stays([t, t], cfg)
+    assert calls == [("Amsterdam", "2027-04-25", "2027-04-28", 2)]         # não repete a mesma pesquisa
+    text = mensagens.embed_text(fw.trip_embed(t, cfg, stays=stays))
+    assert "Airbnb desde **[300 €](http://room/1)** (100 €/noite)" in text
+    assert "bem avaliado: **[360 €](http://room/2)** ★ 4,83 (120)" in text
+    assert "✈️ + 🏨 desde **280 €/pessoa**" in text                       # 130 + 300 / 2
