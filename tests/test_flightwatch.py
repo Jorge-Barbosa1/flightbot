@@ -5,7 +5,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+import datas  # noqa: E402
 import flightwatch as fw  # noqa: E402
+import mensagens  # noqa: E402
+import voos  # noqa: E402
 
 
 @pytest.fixture
@@ -33,13 +36,13 @@ def leg(frm, to, day, price, airline="Ryanair", ret=None):
 
 
 def alert_text(trip, cfg):
-    return fw.embed_text(fw.trip_embed(trip, cfg))
+    return mensagens.embed_text(fw.trip_embed(trip, cfg))
 
 
 def capture(sent):
     """Finge o send_discord: guarda o texto da mensagem e o dos cartões."""
     def fake(text, dry=False, rows=None, embeds=None):
-        sent.append("\n".join([text] + [fw.embed_text(e) for e in embeds or []]))
+        sent.append("\n".join([text] + [mensagens.embed_text(e) for e in embeds or []]))
     return fake
 
 
@@ -70,16 +73,16 @@ def test_date_pairs_respect_nights(cfg):
 
 
 def test_searches_are_one_way_both_directions(cfg):
-    s = fw.build_searches(cfg)
+    s = voos.build_searches(cfg)
     # 2 dias de ida x 2 aeroportos + 2 dias de volta x 2 aeroportos
     assert len(s) == 8
     assert ("OPO", "NRN", "2027-04-25", None) in s and ("AMS", "OPO", "2027-04-29", None) in s
     cfg["roundtrip_airports"] = ["AMS"]
-    s = fw.build_searches(cfg)
+    s = voos.build_searches(cfg)
     assert len(s) == 8 + 4                                    # + 1 ida e volta por par de datas
     assert ("OPO", "AMS", "2027-04-25", "2027-04-28") in s
     cfg["max_queries_per_run"] = 3
-    assert len(fw.build_searches(cfg)) == 3
+    assert len(voos.build_searches(cfg)) == 3
 
 
 def test_trips_mix_airports_and_add_ground_cost(cfg):
@@ -162,29 +165,29 @@ def test_old_state_keys_are_dropped(tmp_path):
 def test_real_config_loads_and_builds():
     cfg = fw.load_config()
     r = fw.apply_request(cfg, "20/11", "22/11", None, None, destino="Madrid", today=TODAY)
-    assert fw.build_searches(r)
+    assert voos.build_searches(r)
     with pytest.raises(ValueError):                           # já não há destino por defeito
         fw.apply_request(cfg, "20/11", "22/11", None, None, today=TODAY)
 
 
 def test_split_message_never_cuts_a_trip():
     trips = [f"✈️ viagem {i}\n" + "x" * 500 for i in range(5)]
-    chunks = fw.split_message("📊 Resumo\n\n" + "\n\n".join(trips))
+    chunks = mensagens.split_message("📊 Resumo\n\n" + "\n\n".join(trips))
     assert all(len(c) <= 1900 for c in chunks)
     assert len(chunks) > 1
     for t in trips:                                           # cada viagem inteira numa só mensagem
         assert sum(t in c for c in chunks) == 1
-    assert fw.split_message("y" * 4000) == ["y" * 1900, "y" * 1900, "y" * 200]
+    assert mensagens.split_message("y" * 4000) == ["y" * 1900, "y" * 1900, "y" * 200]
 
 
 TODAY = __import__("datetime").date(2026, 10, 20)
 
 
 def test_parse_dates():
-    assert fw.parse_day("23/04", TODAY) == "2027-04-23"          # próxima ocorrência
-    assert fw.parse_day("23/10", TODAY) == "2026-10-23"
-    assert fw.parse_day("1/5/27") == "2027-05-01"
-    assert fw.parse_day("2027-04-23") == "2027-04-23"
+    assert datas.parse_day("23/04", TODAY) == "2027-04-23"          # próxima ocorrência
+    assert datas.parse_day("23/10", TODAY) == "2026-10-23"
+    assert datas.parse_day("1/5/27") == "2027-05-01"
+    assert datas.parse_day("2027-04-23") == "2027-04-23"
     assert fw.parse_span("23/04", TODAY) == ["2027-04-23", "2027-04-23"]
     assert fw.parse_span("23/04 a 24/04", TODAY) == ["2027-04-23", "2027-04-24"]
 
@@ -192,7 +195,7 @@ def test_parse_dates():
 def test_apply_request(cfg):
     r = fw.apply_request(cfg, "23/04", "01/05", 3, 17, today=TODAY)
     assert fw.date_pairs(r) == [("2027-04-23", "2027-05-01")]
-    assert fw.earliest_hour(r, "2027-04-23") == 17 and fw.earliest_hour(r, "2027-04-24") == 0
+    assert voos.earliest_hour(r, "2027-04-23") == 17 and voos.earliest_hour(r, "2027-04-24") == 0
     assert r["alerts"]["summary_top_n"] == 3
     assert cfg["dates"]["outbound"] == ["2027-04-25", "2027-04-26"]   # o original não muda
 
@@ -201,10 +204,10 @@ def test_request_other_destination_with_words(cfg):
     r = fw.apply_request(cfg, "tarde 23/10/2026", "early 25/10/2026", 3, None, destino="Madrid")
     assert r["airports"] == {"MAD": {"name": "MAD", "ground_cost": 0}}
     assert fw.date_pairs(r) == [("2026-10-23", "2026-10-25")]
-    assert fw.earliest_hour(r, "2026-10-23") == fw.LATE_HOUR
-    assert fw.latest_arrival(r, "2026-10-25") == fw.EARLY_HOUR
+    assert voos.earliest_hour(r, "2026-10-23") == fw.LATE_HOUR
+    assert voos.latest_arrival(r, "2026-10-25") == fw.EARLY_HOUR
     assert r["roundtrip_airports"] == []          # com hora de chegada não dá para usar ida e volta
-    assert [s[:2] for s in fw.build_searches(r)] == [("OPO", "MAD"), ("MAD", "OPO")]
+    assert [s[:2] for s in voos.build_searches(r)] == [("OPO", "MAD"), ("MAD", "OPO")]
 
 
 def test_resolve_airports():
@@ -222,17 +225,17 @@ def test_bad_request_dates(cfg):
 def test_arrives_by():
     class A:
         date, time = (2026, 10, 25), (14, 59)
-    assert fw.arrives_by(A, "2026-10-25", 15)
+    assert voos.arrives_by(A, "2026-10-25", 15)
     A.time = (15, 1)
-    assert not fw.arrives_by(A, "2026-10-25", 15)
+    assert not voos.arrives_by(A, "2026-10-25", 15)
     A.date, A.time = (2026, 10, 26), (8, 0)                          # chega no dia seguinte
-    assert not fw.arrives_by(A, "2026-10-25", 15)
+    assert not voos.arrives_by(A, "2026-10-25", 15)
 
 
 def test_earliest_hour_from_yaml_date_keys(cfg):
     import datetime
     cfg["dates"]["earliest_departure"] = {datetime.date(2027, 4, 23): 17}   # o YAML lê datas assim
-    assert fw.earliest_hour(cfg, "2027-04-23") == 17
+    assert voos.earliest_hour(cfg, "2027-04-23") == 17
 
 
 def test_per_pair_gives_several_options(cfg):
@@ -276,7 +279,7 @@ def test_parse_when_weekends():
 def test_request_with_quando(cfg):
     r = fw.apply_request(cfg, None, None, None, None, destino="Roma", quando="novembro", today=TODAY)
     assert fw.date_pairs(r)[0] == ("2026-11-06", "2026-11-08")
-    assert fw.earliest_hour(r, "2026-11-06") == fw.LATE_HOUR          # sexta à noite por defeito
+    assert voos.earliest_hour(r, "2026-11-06") == fw.LATE_HOUR          # sexta à noite por defeito
     assert r["alerts"]["summary_top_n"] == 4 and r["request"]["per_pair"] == 1
     assert "fins de semana 6 nov, 13 nov" in fw.request_title(r, "Roma")
     with pytest.raises(ValueError):
@@ -446,9 +449,9 @@ def test_watch_limit_is_per_person(cfg, tmp_path, discord, monkeypatch):
 def test_format_arrival_next_day():
     class A:
         date, time = (2026, 11, 16), (8, 10)
-    assert fw.format_arrival(A, "2026-11-15") == "08:10 (+1 dia)"
+    assert voos.format_arrival(A, "2026-11-15") == "08:10 (+1 dia)"
     A.date = (2026, 11, 15)
-    assert fw.format_arrival(A, "2026-11-15") == "08:10"
+    assert voos.format_arrival(A, "2026-11-15") == "08:10"
 
 
 def test_countries():
@@ -496,19 +499,19 @@ def _fake_google_page(best, other):
 
 def test_parse_flights_reads_best_list_too():
     page = _fake_google_page(best=[(77, "Transavia")], other=[(97, "Air Europa"), (128, "Vueling")])
-    found = sorted((f.price, f.airlines[0]) for f in fw.parse_flights(page))
+    found = sorted((f.price, f.airlines[0]) for f in voos.parse_flights(page))
     assert found == [(77, "Transavia"), (97, "Air Europa"), (128, "Vueling")]
     page = _fake_google_page(best=None, other=[(97, "Air Europa")])
-    assert [f.price for f in fw.parse_flights(page)] == [97]
+    assert [f.price for f in voos.parse_flights(page)] == [97]
     with pytest.raises(RuntimeError):
-        fw.parse_flights("<html>Antes de continuar</html>")
+        voos.parse_flights("<html>Antes de continuar</html>")
 
 
 # ---------------------------------------------------------------- origens alternativas
 def test_extra_origins_add_searches_and_home_cost(cfg):
     cfg["origins"] = {"LIS": {"name": "Lisboa", "ground_cost": 30, "lead_hours": 4, "ground_time": "~3h"}}
     cfg["extra_origins"] = {"LIS": ["AMS"]}
-    s = fw.build_searches(cfg)
+    s = voos.build_searches(cfg)
     assert ("LIS", "AMS", "2027-04-25", None) in s and ("AMS", "LIS", "2027-04-28", None) in s
     assert not any(x[0] == "LIS" and x[1] == "NRN" for x in s)          # só para os destinos pedidos
     legs = [leg("LIS", "AMS", "2027-04-25", 40), leg("OPO", "AMS", "2027-04-25", 100),
@@ -525,21 +528,21 @@ def test_request_multiple_origins(cfg):
     assert r["origin"] == "OPO" and r["search_origins"] == {"LIS": None}
     r = fw.apply_request(cfg, "23/10", "25/10", None, None, destino="MAD", today=TODAY)
     assert r["search_origins"] == {}                                     # não herda as do Koningsdag
-    assert "LIS" not in fw.origin_codes(r)
+    assert "LIS" not in voos.origin_codes(r)
 
 
 # ---------------------------------------------------------------- alojamento
 def test_stay_links(cfg):
     t = fw.Trip(leg("OPO", "AMS", "2027-04-24", 88), leg("AMS", "OPO", "2027-05-01", 70), 0, 0)
-    field = fw.stay_links(t, cfg)
+    field = mensagens.stay_links(t, cfg)
     links = field["name"] + field["value"]
     assert "Alojamento em Amsterdam" in links
     assert "checkin=2027-04-24&checkout=2027-05-01" in links and "group_adults=2" in links
     cfg["stay_city"] = "Utrecht"
-    assert "Alojamento em Utrecht" in fw.stay_links(t, cfg)["name"]
+    assert "Alojamento em Utrecht" in mensagens.stay_links(t, cfg)["name"]
     t2 = fw.Trip(leg("OPO", "XXX", "2027-04-24", 88), leg("XXX", "OPO", "2027-05-01", 70), 0, 0)
     cfg["stay_city"] = None
-    assert fw.stay_links(t2, cfg) is None
+    assert mensagens.stay_links(t2, cfg) is None
 
 
 # ---------------------------------------------------------------- botões
@@ -555,7 +558,7 @@ def test_watch_button(cfg):
 def test_explore_ranks_cities(cfg, tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(fw, "send_discord", lambda text, dry=False, rows=None, embeds=None:
-                        calls.append(("\n".join(fw.embed_text(e) for e in embeds), rows)))
+                        calls.append(("\n".join(mensagens.embed_text(e) for e in embeds), rows)))
     cfg["explore"] = {"Roma": ["FCO", "CIA"], "Madrid": ["MAD"], "Praga": ["PRG"]}
     prices = {("OPO", "FCO"): 60, ("CIA", "OPO"): 30, ("OPO", "MAD"): 40, ("MAD", "OPO"): 40,
               ("OPO", "CIA"): 90, ("FCO", "OPO"): 80}
@@ -622,26 +625,26 @@ def test_other_origin_needs_time_to_get_there(cfg, monkeypatch):
             seg.arrival = type("A", (), {"time": (arr, 0), "date": (2027, 4, 24)})()
             self.flights = [seg]
 
-    monkeypatch.setattr(fw, "_consent_fetcher", lambda: type("X", (), {"fetch_html": lambda s, q: ""})())
-    monkeypatch.setattr(fw, "parse_flights", lambda html: [F(54, 8, 11), F(80, 12, 15)])
+    monkeypatch.setattr(voos, "_consent_fetcher", lambda: type("X", (), {"fetch_html": lambda s, q: ""})())
+    monkeypatch.setattr(voos, "parse_flights", lambda html: [F(54, 8, 11), F(80, 12, 15)])
     early = fw.fetch_cheapest("LIS", "AMS", "2027-04-24", None, cfg)
     assert [leg.depart for leg in early] == ["12:00"]           # 08:00 não dá: 6h + 4h = 10h
-    monkeypatch.setattr(fw, "parse_flights", lambda html: [F(54, 15, 21), F(80, 12, 19)])
+    monkeypatch.setattr(voos, "parse_flights", lambda html: [F(54, 15, 21), F(80, 12, 19)])
     back = fw.fetch_cheapest("AMS", "LIS", "2027-04-24", None, cfg)
     assert [leg.arrive for leg in back] == ["19:00"]            # chegar a Lisboa às 21h já não dá
 
 
 # ---------------------------------------------------------------- feriados e pontes
 def test_easter_and_holidays():
-    assert fw.easter(2026) == __import__("datetime").date(2026, 4, 5)
-    assert fw.easter(2027) == __import__("datetime").date(2027, 3, 28)
-    h = fw.pt_holidays(2027, {"06-24": "São João"})
+    assert datas.easter(2026) == __import__("datetime").date(2026, 4, 5)
+    assert datas.easter(2027) == __import__("datetime").date(2027, 3, 28)
+    h = datas.pt_holidays(2027, {"06-24": "São João"})
     names = set(h.values())
     assert {"Carnaval", "Sexta-feira Santa", "Corpo de Deus", "São João", "Natal"} <= names
 
 
 def test_long_weekends():
-    lw = fw.long_weekends(TODAY, {"06-24": "São João"})
+    lw = datas.long_weekends(TODAY, {"06-24": "São João"})
     by_name = {n: (o, r) for o, r, n in lw}
     assert by_name["Imaculada Conceição (ponte na segunda)"] == ("2026-12-04", "2026-12-08")   # ter
     assert by_name["Natal"] == ("2026-12-24", "2026-12-27")                                   # sex
@@ -653,7 +656,7 @@ def test_request_with_holidays(cfg):
     r = fw.apply_request(cfg, None, None, None, None, destino="MAD", quando="pontes de dezembro", today=TODAY)
     assert fw.date_pairs(r) == [("2026-11-27", "2026-12-01"), ("2026-12-04", "2026-12-08"),
                                 ("2026-12-24", "2026-12-27"), ("2026-12-31", "2027-01-03")]
-    assert fw.earliest_hour(r, "2026-12-24") == fw.LATE_HOUR
+    assert voos.earliest_hour(r, "2026-12-24") == fw.LATE_HOUR
     title = fw.request_title(r, "MAD")
     assert "Imaculada Conceição (ponte na segunda) (sex 4 dez → ter 8 dez)" in title
     t = fw.Trip(leg("OPO", "MAD", "2026-12-24", 60), leg("MAD", "OPO", "2026-12-27", 50), 0, 0)
@@ -670,8 +673,8 @@ def test_price_is_per_person_when_searching_for_two(cfg, monkeypatch):
         seg.arrival = type("A", (), {"time": (23, 0), "date": (2027, 4, 24)})()
         flights = [seg]
 
-    monkeypatch.setattr(fw, "_consent_fetcher", lambda: type("X", (), {"fetch_html": lambda s, q: ""})())
-    monkeypatch.setattr(fw, "parse_flights", lambda html: [F()])
+    monkeypatch.setattr(voos, "_consent_fetcher", lambda: type("X", (), {"fetch_html": lambda s, q: ""})())
+    monkeypatch.setattr(voos, "parse_flights", lambda html: [F()])
     (found,) = fw.fetch_cheapest("OPO", "AMS", "2027-04-24", None, cfg)
     assert found.price == 88 and found.adults == 2
     r = fw.apply_request(cfg, "20/11", "22/11", None, None, destino="MAD", pessoas=4, today=TODAY)
@@ -693,9 +696,9 @@ def test_trip_embed_layout(cfg):
 
 def test_split_embeds_respects_discord_limits():
     big = {"title": "x", "description": "y" * 1500}
-    assert [len(c) for c in fw.split_embeds([big] * 5)] == [3, 2]          # 6000 caracteres no total
+    assert [len(c) for c in mensagens.split_embeds([big] * 5)] == [3, 2]          # 6000 caracteres no total
     small = {"title": "x"}
-    assert [len(c) for c in fw.split_embeds([small] * 23)] == [10, 10, 3]  # 10 cartões por mensagem
+    assert [len(c) for c in mensagens.split_embeds([small] * 23)] == [10, 10, 3]  # 10 cartões por mensagem
 
 
 def test_send_discord_text_then_embeds_and_buttons(monkeypatch):
@@ -708,7 +711,7 @@ def test_send_discord_text_then_embeds_and_buttons(monkeypatch):
             pass
 
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "http://hook")
-    monkeypatch.setattr(fw.requests, "post", lambda url, json, timeout: posts.append(json) or R())
+    monkeypatch.setattr(mensagens.requests, "post", lambda url, json, timeout: posts.append(json) or R())
     monkeypatch.setattr(fw.time, "sleep", lambda s: None)
     rows = fw.button_rows([{"type": 2, "label": "b", "custom_id": "c"}])
     fw.send_discord("olá <@42>", embeds=[{"title": "t"}] * 12, components=rows)

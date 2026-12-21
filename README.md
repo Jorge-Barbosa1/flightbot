@@ -185,7 +185,11 @@ destinos do `/explorar`. As viagens vigiadas são de cada pessoa e criam-se no D
 ```text
 src/bot.py                   bot do Discord: comandos, botões e agendamentos
 src/commands.py              lista dos comandos (registados pelo bot ao arrancar)
-src/flightwatch.py           pesquisa, combinações, alertas, vigilâncias, resumos
+src/flightwatch.py           pedidos, vigilâncias, alertas, resumos e cópia de segurança (o ponto de entrada)
+src/voos.py                  pesquisa no Google Flights e combinações de ida e volta
+src/mensagens.py             cartões do Discord, envio e gráfico do /historico
+src/datas.py                 datas, fins de semana, feriados e pontes
+src/lugares.py               cidades/países -> aeroportos
 config.yaml                  definições gerais
 deploy/                      serviços systemd, instalação e deploy automático na VM
 .github/workflows/tests.yml  testes em cada push e pull request
